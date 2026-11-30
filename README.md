@@ -2,21 +2,99 @@
 
 ![Second Source — Rebuild the behavior. Prove the match.](assets/readme-hero.svg)
 
-**The long-term vision: give Second Source an authorized software reference, and receive a reconstructed, independently verified implementation.**
+**Rebuild the behavior of an authorized API. Prove the match on held-out cases.**
 
-**Start here:** [How it works](https://second-source-alpha.vercel.app/architecture/) · [Try the web workspace](https://second-source-alpha.vercel.app/app/) · [Measured results](https://second-source-alpha.vercel.app/reports/) · [Run the full local engine](#try-it-locally). The public website is for product discovery and bounded hosted investigations; the full supported-target reconstruction engine runs on localhost.
+Point Second Source at an authorized local HTTP API and get a runnable reconstruction, an inferred behavioral specification, and an evidence report that shows exactly which held-out cases matched — and which did not.
 
-[Why it exists](#why-not-just-ask-ai-to-copy-a-website) · [How it works](#how-second-source-works) · [Live capabilities](#what-works-today) · [Try it locally](#try-it-locally) · [Architecture](#system-architecture)
+[Quickstart](#quickstart) · [How it works](#how-second-source-works) · [What works today](#what-works-today) · [MCP for coding agents](#mcp-for-coding-agents) · [Try it locally](#try-it-locally) · [Architecture](#system-architecture)
 
 [![Tests](https://github.com/Ankit6149/second-source/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Ankit6149/second-source/actions/workflows/test.yml)
-![Stage](https://img.shields.io/badge/stage-research%20preview-264c3a)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-264c3a)
+![License](https://img.shields.io/badge/license-MIT-264c3a)
+![MCP](https://img.shields.io/badge/MCP-stdio-264c3a)
 ![Scope](https://img.shields.io/badge/targets-authorized%20only-264c3a)
 
 </div>
 
+## Quickstart
+
+~~~bash
+pip install git+https://github.com/Ankit6149/second-source@feat/real-app-v1
+
+# 60-second demo: reconstructs the bundled Notes API end-to-end, no key, no external service
+second-source demo
+
+# Reconstruct your own authorized local API (must expose /openapi.json)
+second-source investigate http://127.0.0.1:8000 --out ./reconstructed
+
+# Run the emitted reconstruction
+cd ./reconstructed
+pip install -r requirements.txt
+uvicorn app:app --port 8001
+~~~
+
+The `demo` command starts a small Notes API locally, probes it, infers its rules, verifies the candidate on held-out cases, and writes a runnable project. Its quirks — title trimming, case-insensitive unique titles (409), `priority` default 3 in range 1..5, unknown-field rejection. Schema-declared values (the default, the bounds) are treated as hypotheses and kept only after probes observe enforcement; trimming, case-insensitive uniqueness, and empty-string rejection are not in the schema at all — probes discover them. In tests the demo reconstruction matches on all held-out cases (see [measured results](#what-works-today)).
+
+### What you get
+
+| Artifact | What it is |
+|:--|:--|
+| **Runnable project** | A standalone FastAPI project (`app.py` + `requirements.txt`) whose embedded interpreter is the same code the verifier measured — the shipped app cannot drift from the measured behavior. State is in-memory; `POST /__reset__` clears it. |
+| **`spec.json`** | The inferred behavioral specification: per-collection field rules, status codes, and error templates, plus `hypotheses` (each citing its probe evidence) and `unknowns` (what probes could not settle). |
+| **Evidence report** | `report.md` / `report.json` with the held-out verification score, origin label (`NON_AI` or `MODEL_PATCHED`), spec SHA-256, mismatches, and request count. Full probe and verification dumps (`observations.json`, `verification.json`) are kept per investigation under `~/.second-source/investigations/<id>/`. |
+
+A score covers only the measured cases, this reference, and this spec digest. It is **not** a claim of full equivalence. See [Generic engine: how it works](docs/GENERIC_ENGINE.md) for scope rules, probe experiments, inference rules, and limitations.
+
+Other commands: `second-source list`, `show <id>`, `export <id> --out <dir>`, `providers`, `serve` (loopback engine API for the web workspace), and `mcp` (stdio MCP server, below). Run `second-source --help` for options.
+
+## MCP for coding agents
+
+Second Source ships a local **stdio MCP server** with **12 tools**: 4 legacy evidence tools plus the full generic engine (`second_source_list_targets`, `second_source_create_investigation`, `second_source_run_investigation`, `second_source_get_investigation`, `second_source_list_investigations`, `second_source_get_spec`, `second_source_compare_behavior`, `second_source_export_project`). An agent can create an investigation, run it, read the score and spec, and export the runnable project without leaving the coding session. Details, tool table, and safety boundaries: [MCP integration guide](docs/MCP_INTEGRATION.md).
+
+Install once (the MCP SDK is an optional dependency):
+
+~~~bash
+pip install "second-source[mcp] @ git+https://github.com/Ankit6149/second-source@feat/real-app-v1"
+second-source mcp   # speaks MCP over stdin/stdout; your agent host launches this
+~~~
+
+**Muse Code** — merge this entry into `~/.config/muse/settings.json` (keep your existing settings; adjust the path to the Python that has the package installed):
+
+~~~json
+{
+  "mcp_servers": {
+    "second-source": {
+      "transport": "stdio",
+      "command": "C:\\path\\to\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "second_source.mcp_server"],
+      "enabled": true,
+      "mode": "optional"
+    }
+  }
+}
+~~~
+
+**Generic stdio host** (any client that launches a server process by command):
+
+~~~json
+{
+  "mcpServers": {
+    "second-source": {
+      "command": "second-source",
+      "args": ["mcp"]
+    }
+  }
+}
+~~~
+
+## BYOK: works with no key
+
+The default engine is a deterministic **NON_AI** compiler — **no model key is needed** for `demo`, `investigate`, or the MCP tools. Optionally, with `--model-patch` (or the MCP `model_patch` option) your own key lets a model *propose* allowlisted spec edits from public probe evidence only; an edit is kept only if held-out verification measurably improves. Providers (defaults, overridable via `SECOND_SOURCE_MODEL`): `muse` / muse-spark-1.3 (`MODEL_API_KEY`), `openai` / gpt-4o-mini (`OPENAI_API_KEY`), `anthropic` / claude-sonnet-4-5 (`ANTHROPIC_API_KEY`), `gemini` / gemini-2.0-flash (`GEMINI_API_KEY`), and local `ollama` / llama3.1 (no key). Check readiness with `second-source providers`. Keys are read from the environment, sent only to the chosen provider endpoint, and never logged or stored.
+
+**Scope:** loopback targets only by default. A non-loopback target is refused unless you explicitly pass `--allow-remote` with an authorization statement that you own or are authorized to test it (recorded in every report). Cloud metadata endpoints are always refused. Redirects are never followed (a 3xx is recorded, not chased), encoded path tricks fail closed, exports refuse to overwrite existing files unless forced, and the local engine API validates the loopback Host and honors an optional `SECOND_SOURCE_ENGINE_TOKEN` bearer token. Remote probing via HTTP/MCP additionally requires the operator to set `SECOND_SOURCE_ALLOW_REMOTE=1` — callers cannot self-authorize it. See [SECURITY.md](SECURITY.md).
+
 > [!IMPORTANT]
-> **What works, and where to try it.** Second Source is an engineering prototype, **not yet an arbitrary-link-to-full-app generator**. The [hosted website](https://second-source-alpha.vercel.app/) supports the public product experience and a **bounded authenticated NON_AI investigation**. To reproduce the supported professional-target probe → reconstruction → independent verification workflow, **run the local engine and local app on your own machine** ([instructions](#try-it-locally)). A genuine Meta Muse Spark 1.3 gateway exists in the local engine; an explicit opt-in repair attempt requires your own server-side `MODEL_API_KEY`, operator enablement, and informed consent. Do not treat hosted execution, local candidate conformance, or historic model-only scores as interchangeable.
+> **What this project is — and is not.** Second Source reconstructs **an authorized local HTTP API with an OpenAPI document** (CRUD-shaped APIs work best): probe wave → inferred spec → held-out differential verification → emitted runnable FastAPI project. It does **not** clone arbitrary websites, extract source code, or guarantee full behavior equivalence. CRUD-shaped APIs work best; standalone routes are low-confidence replay (see [limitations](docs/GENERIC_ENGINE.md#limitations)). The earlier pinned presets (Vikunja, File Browser, Gitea, PocketBase) remain available through the legacy local engine `scripts/investigation_engine.py` with their measured results below. Do not treat hosted execution, local candidate conformance, or historic model-only scores as interchangeable.
 
 ## The idea
 
@@ -43,7 +121,7 @@ Second Source is an attempt to make **behavioral discovery and independent measu
 | **What about hidden state and edge cases?** | May be inferred, manually specified, or missed | Actively probed within allowed operations and budgets |
 | **What gets generated?** | A plausible implementation of the requested experience | A scoped **independent** candidate tied to an inferred behavioral specification |
 | **How is correctness assessed?** | Visual review and whatever tests are written | Reference-versus-candidate tests under a separate, withheld evaluation boundary |
-| **What happens when it differs?** | More prompting and manual debugging | Recorded mismatches and bounded, auditable retries; feedback-conditioned repair remains future work |
+| **What happens when it differs?** | More prompting and manual debugging | Recorded mismatches; at most one optional BYOK model patch, kept only on measured held-out improvement; fuller feedback-conditioned repair remains future work |
 | **What does the result prove?** | That the output looks or behaves convincing in inspected examples | Only the explicitly measured match on the tested cases, with unknowns left visible |
 
 **The difference is not “AI builder versus better AI builder.” It is generation from an assumed specification versus reconstruction from experimentally observed behavior.** It does not guarantee perfect equivalence, and a standard AI coding agent with rigorous testing can achieve similar results on a well-specified task.
@@ -112,7 +190,7 @@ flowchart TD
     A -->|Accepted| C["Bounded candidate execution"]
     C --> E["Independent withheld-suite evaluation"]
     E --> R["Evidence report: passed / failed / indeterminate"]
-    R -. "Authorized bounded repair (future real mode)" .-> F
+    R -. "Optional BYOK patch (kept only on measured gain)" .-> F
     classDef gate fill:#fff0da,stroke:#ad7a31,color:#51370d;
     classDef evidence fill:#e0f0e3,stroke:#4c825d,color:#193a26;
     classDef muted fill:#eef1ef,stroke:#819186,color:#26362b;
@@ -129,24 +207,30 @@ Its first candidate format is a **restricted, declarative specification**, not a
 
 ## What works today
 
-Second Source is building toward **authorized reference in → independently reconstructed software out, with evidence for every claim**. The prototype proves important components of that journey, but does not yet perform universal end-to-end software generation from arbitrary URLs.
+Second Source is building toward **authorized reference in → independently reconstructed software out, with evidence for every claim**. The current release performs that full loop for **any authorized local HTTP API** discovered via `/openapi.json` (probe wave → inferred spec → held-out verification → emitted runnable project). It does not clone arbitrary websites or guarantee full equivalence; every score below names its measured scope.
 
 | Capability | Current status | How to use or verify it |
 |:--|:--|:--|
+| Generic reconstruction (any authorized local HTTP API) | **Shipped** | `second-source investigate http://127.0.0.1:8000 --out ./reconstructed`. Discovers routes via `/openapi.json`, runs a probe-wave experiment set, compiles a NON_AI spec, verifies on held-out cases, and emits a runnable FastAPI project. See [Generic engine](docs/GENERIC_ENGINE.md). |
+| Bundled demo (Notes API) | **Measured in tests** | `second-source demo`. The hidden quirks (trim, case-insensitive unique titles → 409, `priority` default 3 range 1..5, unknown-field rejection) are inferred and held-out verification fully matches in tests (`tests/test_generic_engine.py`). |
 | Public product website + hosted workspace | **Deployed** | [Open the website](https://second-source-alpha.vercel.app/) or [workspace](https://second-source-alpha.vercel.app/app/). Sign-in, supported scope, investigation/job tracking and a bounded hosted **NON_AI** execution path exist. |
-| Professional-target reconstruction | **Local engine; bounded** | Run `scripts/investigation_engine.py` alongside the local app. The same generic evidence compiler and interpreter were tested on pinned software references. |
+| Professional-target reconstruction (legacy presets) | **Local legacy engine; bounded** | Run `scripts/investigation_engine.py` alongside the local app. The generic evidence compiler and interpreter were tested on pinned software references. |
 | Vikunja v2.4.0 | **19/19 public conformance** | Reference probes, evidence-compiled independent candidate, fresh-reference public replay; separate frozen and extended suites previously recorded 6/6 and 6/6. The 19/19 is **not** a model-generated-source-code score. |
 | File Browser / Gitea | **7/7 and 6/6 public cases** | Supported bounded API actions in local measurements. Not whole-application cloning or general web reconstruction. |
 | PocketBase v0.28.4 | **9/9 compiler baseline** | An initial bounded target; separate Muse route-review proposals were gated. Do not interpret the baseline as a successful AI-authored improvement. |
 | Meta Muse Spark 1.3 | **Real API experiments + opt-in local repair stage** | Muse identified a default-project rule for Vikunja, later derived generically from public evidence by the compiler. The server-side model gateway can propose a bounded edit; a fresh independent public gate admits only measured improvements. Provider responses can fail or be rejected. |
-| Independent reports and exports | **Implemented for supported paths** | Download the chosen local candidate specification and measured report, or use the hosted bounded job's separate export workflow. Keep model and NON_AI provenance separate. |
-| Arbitrary URL → ordinary source-code project | **Roadmap, not shipped** | [Interactive full architecture](https://second-source-alpha.vercel.app/architecture/). General connectors, source-code synthesis, isolated build/repair and visual reconstruction remain future engineering work. |
+| Independent reports and exports | **Implemented for supported paths** | Download the chosen local candidate specification and measured report, or use the hosted bounded job's separate export workflow. Keep model and NON_AI provenance separate. The generic engine also emits a runnable FastAPI project with a conformance test. |
+| MCP server (12 tools) | **Shipped (stdio, local)** | `second-source mcp`. Four legacy evidence tools plus eight generic-engine tools (`list_targets`, create/run/get/list investigations, `get_spec`, `compare_behavior`, `export_project`). See [MCP guide](docs/MCP_INTEGRATION.md). |
+| BYOK model patch (optional) | **Implemented; off by default** | `--model-patch` with your own key (`muse` / `openai` / `anthropic` / `gemini` / `ollama`). The model proposes allowlisted spec edits from public evidence only; an edit is kept only on measured held-out improvement. No key is needed for the default NON_AI compiler. |
+| Arbitrary website → full-app clone | **Out of scope** | Second Source reconstructs authorized **local HTTP APIs**, not arbitrary websites or third-party systems. [Interactive full architecture](https://second-source-alpha.vercel.app/architecture/). General connectors, isolated build/repair, and visual reconstruction remain future engineering work. |
 
 **Demonstration guidance:** For a judge or evaluator, use localhost for the most complete supported-target engine. Use the public site to understand the product, explore architecture and review reports. Do not describe the hosted NON_AI worker as the full local Muse-powered professional-target reconstruction engine. The end goal is ambitious; the scores above refer only to explicitly named, measured scopes.
 
 ## Try it locally
 
-**Requirements:** Python 3.11+, Node.js/npm, Git, the appropriate supported local reference service and a reviewed checkout. The default NON_AI workflow needs **no** Meta Model API key. The optional paid Muse API mode is separate and requires an explicit operator opt-in. `MODEL_API_KEY` must never be committed, logged publicly or sent to a browser.
+**Fastest path (generic engine):** use the [Quickstart](#quickstart) above — `second-source demo` for the bundled Notes API, or `second-source investigate http://127.0.0.1:8000 --out ./reconstructed` for any authorized local API with `/openapi.json`. Add `--paths "/notes/**"` to narrow scope (repeatable; default `/**`), `--reset-path` if the target exposes a state-reset hook, and `--auth-env VAR` to send the `Authorization` header value held in that environment variable (the value itself never enters specs or reports). Non-loopback targets additionally require `--allow-remote` and `--authorization "<statement>"`. To drive the same engine from the web workspace UI, run `second-source serve` (loopback engine API, default port 8765).
+
+**Full checkout (legacy presets + product UI) requirements:** Python 3.11+, Node.js/npm, Git, the appropriate supported local reference service and a reviewed checkout. The default NON_AI workflow needs **no** model key. The optional BYOK model-patch mode (below) is separate and off by default. Provider keys (`MODEL_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) must never be committed, logged publicly or sent to a browser.
 
 ~~~bash
 git clone https://github.com/Ankit6149/second-source.git
@@ -208,22 +292,17 @@ python web/preview.py
 
 This web preview **does not** authenticate users, launch model inference, or execute backend jobs. See [web/README.md](web/README.md) for the allowlisted Vercel build instructions.
 
-### MCP evidence instrument (optional, local)
+### MCP server (optional, local)
 
-An opt-in **MCP server** exposes the public historical Muse Spark 14/25 report,
-its declarative candidate, and tightly bounded *live local comparisons* against
-the owned ledger fixture to agents such as Muse Code. The comparison is
-**NON_AI replay of a previously recorded Meta candidate**, not a new model call,
-new sealed score, cloud service, or general target access. This feature is under
-release review until its optional SDK handshake and exact-head tests pass.
+The **stdio MCP server** exposes the full generic engine plus the historical evidence tools to agents such as Muse Code — **12 tools** in total (see the [Quickstart MCP section](#mcp-for-coding-agents) for install snippets). Model inference stays off unless a tool call explicitly requests a BYOK patch, and even then the model sees public probe evidence only, never held-out cases. The four legacy tools keep their original meaning: the historical Muse Spark 14/25 report and its candidate, plus bounded live comparisons against the owned ledger fixture (NON_AI replay of a previously recorded candidate, not a new model call or sealed score).
 
 ~~~bash
 python -m pip install -e ".[dev,mcp]"
-python -m pytest tests/test_mcp_evidence.py -q
-python -m second_source.mcp_server
+python -m pytest tests/test_mcp_evidence.py tests/test_generic_engine.py -q
+python -m second_source.mcp_server   # or: second-source mcp
 ~~~
 
-See [MCP setup, Muse Code configuration and boundaries](docs/MCP_INTEGRATION.md).
+See [MCP setup, tool table, configuration, and boundaries](docs/MCP_INTEGRATION.md).
 
 ## System architecture
 
@@ -262,7 +341,7 @@ flowchart TB
     class U,G2,SPEC neutral;
 ~~~
 
-**Live vs local vs roadmap (updated 5 Nov 2026):** The hosted Vercel frontend, Render API and Supabase-backed account/investigation control plane are deployed. The hosted backend has a bounded **NON_AI** execution worker, independent of the local professional-target engine. The local engine supports real supported-target probes, an evidence-compiled candidate, independent conformance, report exports, and an opt-in **genuine Meta Muse Spark 1.3** public-repair stage, dispatched through the server-side Meta Model API under budgets and explicit consent. Actual accepted model improvements must be verified per run; an API call alone proves neither success nor final equivalence. Arbitrary authorized-link ingestion, generated source-code projects, full hosted professional-target execution and visual-app reconstruction are still roadmap work. E2B/Daytona are possible future sandboxes, not active deployment fallbacks.
+**Live vs local vs roadmap:** The hosted Vercel frontend, Render API and Supabase-backed account/investigation control plane are deployed. The hosted backend has a bounded **NON_AI** execution worker, independent of the local engines. Locally, the **generic engine** reconstructs any authorized local HTTP API end-to-end (probe → spec → held-out verification → emitted runnable project), and the **legacy engine** (`scripts/investigation_engine.py`) serves the pinned presets with their measured conformance. An opt-in BYOK model patch (including the genuine Meta Muse Spark 1.3 route) may propose bounded spec edits; an edit is kept only when an independent held-out replay measures an improvement. An API call alone proves neither success nor final equivalence. Full hosted generic execution and visual-app reconstruction are still roadmap work. E2B/Daytona are possible future sandboxes, not active deployment fallbacks.
 
 ## Where this could go
 
@@ -276,6 +355,10 @@ The research questions are measurable: does active experimentation reveal behavi
 
 | Start here | What it contains |
 |:--|:--|
+| [Generic engine](docs/GENERIC_ENGINE.md) | Scope rules, probe experiments, inference rules, verification semantics, emitted project layout, limitations |
+| [MCP integration](docs/MCP_INTEGRATION.md) | All 12 MCP tools, agent flow, Muse Code and generic stdio configuration, safety boundaries |
+| [Contributing](CONTRIBUTING.md) | Dev setup, evidence discipline, and change rules |
+| [Changelog](CHANGELOG.md) | Release history (0.1.0 generic engine vs 0.0.1 research preview) |
 | [Master PRD](docs/MASTER_PRD.md) | Product goals, scientific method, architecture, constraints, roadmap |
 | [Delivery board](docs/G3_DELIVERY_BOARD.md) | Historical evidence checkpoints and release gates |
 | [Reconstruction operator guide](docs/G3_RECONSTRUCT.md) | Mock, preflight and gated real-mode CLI contracts |
