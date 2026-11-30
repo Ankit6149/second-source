@@ -14,7 +14,7 @@ import { clearOwnerNotes, loadNotes, saveNotes } from './notes';
 import { acceptsRunRevision, executionDefinitelyRefused, outcomeConfirmed, pollFailureMessage, pollRetryDelay } from './polling';
 import { HISTORICAL_LEDGER, PROVENANCE_META, compiledScoreText, metaArmScoreText, provenanceClass, vikunjaRecord, type EvidenceProvenance } from './evidence';
 import { capabilityEnabled, targetCapabilities } from './capabilities';
-import { createEngineInvestigation, getEngineHealth, requestAssist, requestCapture, getEngineInvestigation, engineCandidateUrl, engineReportUrl, type CaptureResult, type EngineHealth, type EngineInvestigation } from './engine';
+import { createEngineInvestigation, createGenericInvestigation, engineTargetLabel, findLoopbackBaseUrl, validatedLoopbackBaseUrl, getEngineHealth, requestAssist, requestCapture, getEngineInvestigation, engineCandidateUrl, engineReportUrl, type CaptureResult, type EngineHealth, type EngineInvestigation, type GenericInvestigationOptions } from './engine';
 import { SCOREBOARD, SOURCE_OPTIONS, OUTCOME_LABEL, buildManifest, buildReadme, buildReportHtml, buildReportMarkdown, runOutcome, stageIndex } from './workbench';
 import { renderInvestigationWorkspace } from './investigation_workspace';
 
@@ -34,8 +34,8 @@ const state: {
   uncertain: false, actionUncertain: null, executionError: null, busy: false, executing: false, epoch: 0, muse: { pending: false, replies: {} } };
 const api = new Api(apiOrigin, () => state.session?.access_token || null);
 let pollTimer: number | undefined;
-const engineState: { status: 'unknown' | 'available' | 'unavailable' | 'hosted'; record: EngineInvestigation | null; poll: number | undefined; health: EngineHealth | null; pendingTarget: string | null } =
-  { status: 'unknown', record: null, poll: undefined, health: null, pendingTarget: null };
+const engineState: { status: 'unknown' | 'available' | 'unavailable' | 'hosted'; record: EngineInvestigation | null; poll: number | undefined; health: EngineHealth | null; pendingTarget: string | null; lastGeneric: GenericInvestigationOptions | null } =
+  { status: 'unknown', record: null, poll: undefined, health: null, pendingTarget: null, lastGeneric: null };
 let currentDialogReturn: HTMLElement | null = null;
 let renderedRunId: string | undefined;
 
@@ -96,9 +96,16 @@ function account() {
   }
 }
 
+function detectionHtml(text: string): string {
+  const loopback = findLoopbackBaseUrl(text);
+  if (loopback) return `${icon('link')} <span><strong>${esc(loopback)}</strong><br><small>Local API address · not visited yet</small></span><button class="pill-btn" type="button" data-action="custom-target">${icon('play')} Rebuild this local API</button>`;
+  const hint = detectReference(text);
+  return hint ? `${icon('link')} <span><strong>${esc(hint.label)}</strong><br><small>${esc(hint.description)}</small></span>` : '';
+}
+
 function composer() {
-  const hint = detectReference(state.draft);
-  return `<form class="composer" id="composer"><div id="draftContext"><div class="detection" id="detection" ${hint ? '' : 'hidden'}>${hint ? `${icon('link')} <span><strong>${esc(hint.label)}</strong><br><small>${esc(hint.description)}</small></span>` : ''}</div></div><label class="sr-only" for="promptInput">Private workspace notes</label><textarea rows="2" id="promptInput" maxlength="4000" placeholder="${state.selected ? 'Add a note for this investigation…' : museOffered() ? 'Ask anything — Muse answers here (app key).' : 'Quick note (saved in this tab, not sent to AI)…'}">${esc(state.draft)}</textarea><div class="composer-lower"><div class="tool-row"><button class="tool-icon" type="button" data-action="capture-link" title="Observe a public link" aria-label="Observe a public link">${icon('link')}</button><button class="small-tool" type="button" data-action="select-target">${icon('flask-conical')} Choose a supported target</button></div><div class="send-area"><span class="kbd-help">Shift + Enter for new line</span><button class="send-btn" type="submit" aria-label="Send message">${icon('arrow-up')}</button></div></div></form>`;
+  const detection = detectionHtml(state.draft);
+  return `<form class="composer" id="composer"><div id="draftContext"><div class="detection" id="detection" ${detection ? '' : 'hidden'}>${detection}</div></div><label class="sr-only" for="promptInput">Private workspace notes</label><textarea rows="2" id="promptInput" maxlength="4000" placeholder="${state.selected ? 'Add a note for this investigation…' : museOffered() ? 'Ask anything — Muse answers here (app key).' : 'Quick note (saved in this tab, not sent to AI)…'}">${esc(state.draft)}</textarea><div class="composer-lower"><div class="tool-row"><button class="tool-icon" type="button" data-action="capture-link" title="Observe a public link" aria-label="Observe a public link">${icon('link')}</button><button class="small-tool" type="button" data-action="select-target">${icon('flask-conical')} Choose a supported target</button></div><div class="send-area"><span class="kbd-help">Shift + Enter for new line</span><button class="send-btn" type="submit" aria-label="Send message">${icon('arrow-up')}</button></div></div></form>`;
 }
 
 function museOffered(): boolean { return engineState.health?.model_calls === true; }
@@ -115,29 +122,51 @@ function museConsentDialog(target: 'vikunja-v1' | 'pocketbase-v1') {
   const confirm = target === 'pocketbase-v1' ? 'engine-confirm-pb-muse' : 'engine-confirm-muse';
   showDialog('Authorize one genuine Muse call', `<p>Second Source will probe your local ${esc(engineTargetLabel(target))} reference, compile a NON_AI candidate, and may send PUBLIC, sanitized behavioral evidence to Meta Muse Spark 1.3 for one bounded route repair. The call is limited to an estimated $0.50, with no automatic retries. Only a strictly improved public replay admits an edit; held-out tests remain isolated.</p><p>AI runs on this app's server key (${esc(spendText())}); you never enter or see a key. A deterministic no-model run stays available.</p><div class="dialog-actions"><button class="pill-btn" data-action="close-dialog">Cancel</button><button class="pill-btn primary" data-action="${confirm}">Authorize Muse call</button></div>`, 'muse-consent');
 }
+/** Generic-engine evidence the legacy preset records do not carry.
+ * Renders only what the engine actually returned. */
+function genericDetailsHtml(rec: EngineInvestigation): string {
+  const parts: string[] = [];
+  const v = rec.verification;
+  const score = v?.score || (v && typeof v.passed === 'number' && typeof v.total === 'number' ? `${v.passed}/${v.total}` : '');
+  if (score) parts.push(`<p>Verification: <strong>${esc(score)}</strong>${v?.verdict ? ` · ${esc(v.verdict.replaceAll('_', ' '))}` : ''} (held-out scenarios with fresh values, never shown to inference).</p>`);
+  if (rec.origin) parts.push(`<p class="component-note">Origin: ${esc(rec.origin)}${rec.base_url ? ` · ${esc(rec.base_url)}` : ''}</p>`);
+  const list = (title: string, items?: string[]) => {
+    if (!items || !items.length) return '';
+    const shown = items.slice(0, 12);
+    return `<p><strong>${title} (${items.length}):</strong></p><ul class="scope-list">${shown.map(item => `<li>${esc(item)}</li>`).join('')}</ul>${items.length > shown.length ? `<p class="component-note">+${items.length - shown.length} more in the candidate spec.</p>` : ''}`;
+  };
+  parts.push(list('Proven hypotheses', rec.hypotheses));
+  parts.push(list('Unknowns — not proven, do not assume', rec.unknowns));
+  return parts.join('');
+}
+
+function rerunAction(rec: EngineInvestigation): string {
+  if (rec.verification || rec.base_url) return 'custom-rerun';
+  return rec.target === 'pocketbase-v1' ? 'engine-run-pb' : rec.target === 'filebrowser-v1' ? 'engine-run-fb' : rec.target === 'gitea-v1' ? 'engine-run-gitea' : 'engine-run';
+}
 function enginePanel() {
   const rec = engineState.record;
   let body = '';
   if (engineState.status === 'unknown') {
     body = `<p class="component-note">Checking for the local engine at 127.0.0.1:8765…</p>`;
   } else if (engineState.status === 'hosted') {
-    body = `<p class="component-note">The live engine runs on your own machine and is only probed when this page itself is served locally. This hosted page makes no request to your computer. To use it: clone the repo, run <code>python scripts/investigation_engine.py</code>, then open the local build (<code>npm run dev</code> in product/).</p>`;
+    body = `<p class="component-note">This hosted page is a bounded demo: it makes no request to your computer and cannot rebuild your API. The full engine runs locally — install it, start <code>second-source serve</code>, then open this workspace locally (<code>npm run dev</code> in product/) to rebuild a local API you own. No sign-in is needed for local rebuilds.</p>`;
   } else if (engineState.status === 'unavailable') {
-    body = `<p class="component-note">Local engine not running. Start it with <code>python scripts/investigation_engine.py</code>, then check again. Nothing is faked while it is offline: no run can be started from here.</p><button class="pill-btn" data-action="engine-check">${icon('refresh-cw')} Check again</button>`;
+    body = `<p class="component-note">Local engine not running. Start the generic engine with <code>second-source serve</code> to rebuild your own local API, or <code>python scripts/investigation_engine.py</code> for the four pinned presets, then check again. Nothing is faked while it is offline: no run can start until the engine answers.</p><div class="ux-action-row"><button class="pill-btn" type="button" disabled title="Start second-source serve first">${icon('play')} Rebuild my local API</button><button class="pill-btn primary" data-action="engine-check">${icon('refresh-cw')} Check again</button></div>`;
   } else if (!rec) {
     const offered = museOffered();
     body = offered
-      ? `<p>Muse works on every rebuild here, paid from the app's server key (${esc(spendText())}). One bounded call per run (max $0.50), kept only if fresh public conformance improves.</p><div class="ux-action-row"><button class="pill-btn primary" data-action="engine-run">${icon('sparkles')} Rebuild Vikunja</button><button class="pill-btn" data-action="engine-run-pb">${icon('sparkles')} Rebuild PocketBase</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div><p class="component-note">No held-out tests enter model context. Provider failures or rejected edits are reported, not scored as success.</p>`
-      : `<p>Muse is not enabled on the local engine (operator key or enablement missing), so only deterministic no-model runs are offered here.</p><div class="ux-action-row"><button class="pill-btn primary" data-action="engine-run">${icon('play')} Run deterministic baseline</button><button class="pill-btn" type="button" data-action="engine-run-pb">${icon('play')} Rebuild PocketBase (no model)</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div><p class="component-note">Start the operator launcher with Muse enabled to unlock AI-assisted rebuilds.</p>`;
+      ? `<p>The local engine is running${engineState.health?.engine ? ` (${esc(engineState.health.engine)}${engineState.health.version ? ` ${esc(engineState.health.version)}` : ''})` : ''}. Rebuild a local API you own, or open Experiments for the four pinned presets. Muse-assisted preset runs use the app's server key (${esc(spendText())}); one bounded call per run, kept only if fresh public conformance improves.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="custom-target">${icon('play')} Rebuild my local API</button><button class="pill-btn" type="button" data-action="experiments">${icon('flask-conical')} Pinned presets in Experiments</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div><p class="component-note">No sign-in needed for local rebuilds. No held-out tests enter model context; failures are reported, not scored as success.</p>`
+      : `<p>The local engine is running${engineState.health?.engine ? ` (${esc(engineState.health.engine)}${engineState.health.version ? ` ${esc(engineState.health.version)}` : ''})` : ''}. Point it at a local API you own — it probes, compiles an independent candidate, and verifies the match. Deterministic no-model runs; Muse is not enabled on this engine. The four pinned presets live in Experiments.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="custom-target">${icon('play')} Rebuild my local API</button><button class="pill-btn" type="button" data-action="experiments">${icon('flask-conical')} Pinned presets in Experiments</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div><p class="component-note">No sign-in needed for local rebuilds.</p>`;
   } else if (rec.status === 'running') {
     body = `<p>${rec.stage === 'muse_public_repair' ? '<strong>Muse is working on your rebuild…</strong> ' : ''}Running… stage: <strong>${esc(rec.stage)}</strong> (investigation ${esc(rec.id)}). This page refreshes itself; do not start another run meanwhile.</p>`;
   } else if (rec.status === 'failed') {
-    body = `<p class="component-note">Investigation ${esc(rec.id)} failed: ${esc(rec.error || 'unknown error')}</p><button class="pill-btn" data-action="engine-run">${icon('play')} Run again</button>`;
+    body = `<p class="component-note">Investigation ${esc(rec.id)} failed: ${esc(rec.error || 'unknown error')}</p><button class="pill-btn" data-action="${rerunAction(rec)}">${icon('play')} Run again</button>`;
   } else {
     body = `<p>Investigation <strong>${esc(rec.id)}</strong> completed against a fresh local reference.</p>${rec.model?.mode === 'muse-public-repair' ? `<p class="component-note"><strong>Meta Muse:</strong> ${esc(rec.model.outcome || 'not verified')} · ${rec.model.called ? 'genuine call attempted' : 'no model call'} · ${rec.model.accepted ? 'model change admitted by public gate' : 'compiler candidate retained'}.${rec.model.gate_attempted ? ` Gate: ${rec.model.gate_baseline?.passed}/${rec.model.gate_baseline?.total} → ${rec.model.gate_attempted.passed}/${rec.model.gate_attempted.total} (public-only).` : ''}${museReceiptHtml(rec)}</p>` : ''}
-      <div class="artifact"><div class="artifact-top"><div class="artifact-symbol">${icon('file-text')}</div><div><strong>${esc(engineTargetLabel(rec.target))} · ${esc(rec.compiled?.label || 'EVIDENCE_COMPILED (NON_AI)')}</strong><small>${rec.observations ? `${rec.observations.count} observations · ${esc(rec.observations.sha256.slice(0, 19))}…` : ''}</small></div><span class="artifact-tag">completed</span></div>
-      <div class="artifact-bottom">Compiled routes: ${rec.compiled ? rec.compiled.routes.map(esc).join(' · ') : '—'}<br>Public-ladder conformance: <strong>${rec.public_conformance ? `${rec.public_conformance.passed}/${rec.public_conformance.total}` : '—'}</strong> (stateful public probe sequence; not the held-out score). Held-out: not run by the engine — evaluator-side only.</div></div>
-      <div class="response-actions"><a class="pill-btn" href="${engineCandidateUrl(rec.id)}" download>${icon('download')} Download candidate spec</a><a class="pill-btn" href="${engineReportUrl(rec.id)}" download>${icon('file-text')} Download measured report</a><button class="pill-btn" data-action="engine-run">${icon('play')} Run again</button></div>`;
+      <div class="artifact"><div class="artifact-top"><div class="artifact-symbol">${icon('file-text')}</div><div><strong>${esc(engineTargetLabel(rec.target))} · ${esc(rec.compiled?.label || 'EVIDENCE_COMPILED (NON_AI)')}</strong><small>${rec.observations ? `${rec.observations.count} observations${rec.observations.sha256 ? ` · ${esc(rec.observations.sha256.slice(0, 19))}…` : ''}` : ''}</small></div><span class="artifact-tag">completed</span></div>
+      <div class="artifact-bottom">Compiled routes: ${rec.compiled ? rec.compiled.routes.map(esc).join(' · ') : '—'}<br>${rec.verification ? genericDetailsHtml(rec) : `Public-ladder conformance: <strong>${rec.public_conformance ? `${rec.public_conformance.passed}/${rec.public_conformance.total}` : '—'}</strong> (stateful public probe sequence; not the held-out score). Held-out: not run by the engine — evaluator-side only.`}</div></div>
+      <div class="response-actions"><a class="pill-btn" href="${engineCandidateUrl(rec.id)}" download>${icon('download')} Download candidate spec</a><a class="pill-btn" href="${engineReportUrl(rec.id)}" download>${icon('file-text')} Download measured report</a><button class="pill-btn" data-action="${rerunAction(rec)}">${icon('play')} Run again</button></div>`;
   }
   const heading = engineState.status === 'hosted' ? 'Local engine — not running on this hosted page' : engineState.status === 'unavailable' ? 'Local engine — not running' : engineState.status === 'unknown' ? 'Local engine — checking…' : 'Live local engine';
   return `<section class="single-page engine-panel"><h2>${heading}</h2><p class="component-note">Local-only execution (127.0.0.1:8765). Muse-assisted rebuilds run first when the engine offers them; deterministic no-model runs stay available. AI spend comes from the app's server key within a session budget. The hosted backend remains separate.</p>${body}</section>`;
@@ -157,7 +186,46 @@ async function refreshEngine() {
   engineState.status = health && health.ok ? 'available' : 'unavailable';
   render();
 }
-function engineTargetLabel(target: string): string { return target === 'filebrowser-v1' ? 'File Browser v2.63.23' : target === 'gitea-v1' ? 'Gitea 1.22.6' : target === 'pocketbase-v1' ? 'PocketBase v0.28.4' : 'Vikunja v2.4.0'; }
+async function runGenericInvestigation(options: GenericInvestigationOptions) {
+  try {
+    engineState.record = await createGenericInvestigation(options);
+    state.view = 'compare';
+    render();
+    window.clearInterval(engineState.poll);
+    engineState.poll = window.setInterval(async () => {
+      if (!engineState.record || engineState.record.status !== 'running') { window.clearInterval(engineState.poll); return; }
+      try {
+        engineState.record = await getEngineInvestigation(engineState.record.id);
+        if (engineState.record.status !== 'running') window.clearInterval(engineState.poll);
+        render();
+      } catch { window.clearInterval(engineState.poll); }
+    }, 2000);
+  } catch (error) {
+    setError(error);
+  }
+}
+function customTargetDialog(prefill = '') {
+  showDialog('Rebuild my local API', `<p>Point the local engine at an API you own on this machine. It discovers routes from <code>/openapi.json</code>, probes only the paths you allow, compiles an independent candidate, and verifies it on fresh held-out cases. Deterministic: no model call, no sign-in.</p><p><label for="customBaseUrl">Base URL (loopback only)</label><input id="customBaseUrl" type="url" inputmode="url" placeholder="http://127.0.0.1:8000" value="${esc(prefill)}" maxlength="2048" style="width:100%"></p><p><label for="customPaths">Allowed paths, one per line</label><textarea id="customPaths" rows="3" style="width:100%">/**</textarea></p><p><label for="customReset">Reset path (optional, POSTed before each scenario)</label><input id="customReset" type="text" placeholder="/__reset__" maxlength="256" style="width:100%"></p><small class="component-note">One path per line, e.g. <code>/tasks/**</code> — <code>/**</code> allows every discovered path. <code>/openapi.json</code> is always fetched for discovery.</small><label class="check-row"><input type="checkbox" id="customPermission"> I own this API or am authorized to test it.</label><p id="customError" class="field-error" role="alert" hidden></p><div class="dialog-actions"><button class="pill-btn" data-action="close-dialog">Cancel</button><button class="pill-btn primary" data-action="custom-confirm">${icon('play')} Start reconstruction</button></div>`, 'custom-target');
+  document.getElementById('customBaseUrl')?.focus();
+}
+async function doCustomRun() {
+  const raw = (document.getElementById('customBaseUrl') as HTMLInputElement | null)?.value.trim() || '';
+  const pathsRaw = (document.getElementById('customPaths') as HTMLTextAreaElement | null)?.value || '';
+  const reset = (document.getElementById('customReset') as HTMLInputElement | null)?.value.trim() || '';
+  const permission = (document.getElementById('customPermission') as HTMLInputElement | null)?.checked === true;
+  const fail = (message: string, fieldId: string) => { const box = document.getElementById('customError'); if (box) { box.hidden = false; box.textContent = message; } document.getElementById(fieldId)?.focus(); };
+  const baseUrl = validatedLoopbackBaseUrl(raw);
+  if (engineState.status !== 'available') { fail('Start the local engine first (second-source serve), then Check again on Home.', 'customBaseUrl'); return; }
+  if (!baseUrl) { fail('Enter a loopback base URL, e.g. http://127.0.0.1:8000', 'customBaseUrl'); return; }
+  if (!permission) { fail('Confirm you own or are authorized to test that API.', 'customPermission'); return; }
+  // (engine availability is checked first, above)
+  const allowed = pathsRaw.split(/\r?\n/).map(p => p.trim()).filter(Boolean);
+  if (!allowed.length) { fail('List at least one allowed path, e.g. /tasks/** — or /** for every discovered path.', 'customPaths'); return; }
+  closeDialog();
+  const options: GenericInvestigationOptions = { base_url: baseUrl, allowed_paths: allowed, ...(reset ? { reset_path: reset } : {}) };
+  engineState.lastGeneric = options;
+  await runGenericInvestigation(options);
+}
 async function runEngineInvestigation(target = 'vikunja-v1', modelMode: 'none' | 'muse-repair' = 'none', settled = false) {
   if (!settled && modelMode === 'none' && museOffered() && (engineState.health?.muse_repair_targets || []).includes(target)) {
     if (localStorage.getItem('ss-muse-always') === '1') modelMode = 'muse-repair';
@@ -184,9 +252,9 @@ function renderHome() {
   return `<section class="empty-home calm-home" aria-label="Start a new investigation">
     <div class="ux-page-label">SECOND SOURCE / RECONSTRUCTION WORKSPACE</div>
     <h1>Rebuild the behavior. Prove the result.</h1>
-    <p>Start with software you're authorized to study. Second Source discovers how it behaves, constructs an independent candidate, and verifies what matches the original. Today, investigations are limited to supported targets; the long-term vision is an authorized link to a verified, runnable replacement.</p>
+    <p>Start with software you're authorized to study. Second Source discovers how it behaves, constructs an independent candidate, and verifies what matches the original. With the local engine running (<code>second-source serve</code>), you can reconstruct any local API you own and download a runnable replacement with its evidence report — no sign-in needed. The hosted workspace below remains a bounded demonstration.</p>
     <div class="home-actions">
-      <button class="pill-btn primary" type="button" data-action="select-target">${icon("flask-conical")} New investigation</button>
+      ${state.session ? `<button class="pill-btn primary" type="button" data-action="select-target">${icon("flask-conical")} New investigation</button>` : `<button class="pill-btn primary" type="button" data-action="custom-target">${icon("play")} Rebuild my local API</button><button class="pill-btn" type="button" data-action="select-target">${icon("flask-conical")} New hosted investigation (sign-in)</button>`}
       <button class="pill-btn" type="button" data-action="reports">${icon("file-text")} View reports</button>
     </div>
   </section>`;
@@ -280,7 +348,7 @@ function render() {
   el('history').innerHTML = state.investigations.slice(0, 12).map(item => `<button class="history-item ${item.investigation_id === state.selected?.investigation_id ? 'active' : ''}" data-investigation="${esc(item.investigation_id)}">${icon('message-square')}<span class="history-title">${esc(item.title)}</span></button>`).join('');
   const message = state.error ? `<div class="inline-note error" role="alert">${icon('alert-triangle')}<span>${esc(state.error)}</span>${state.selected && state.session ? '<button class="pill-btn quiet" data-action="refresh">Check status</button>' : ''}<button class="quiet-dismiss" data-action="dismiss-error" aria-label="Dismiss error">Ã—</button></div>` : '';
   const polling = state.pollError ? `<div class="inline-note error" role="status">${icon('alert-triangle')}<span>${esc(state.pollError)}</span><button class="pill-btn quiet" data-action="refresh">Check status</button></div>` : '';
-  el('content').innerHTML = message + polling + (state.view === 'home' ? renderHome() : state.view === 'conversation' ? conversation() : state.view === 'library' ? library() : state.view === 'compare' ? compareView() : state.view === 'reports' ? reportsView() : state.view === 'settings' ? settingsView() : showroom());
+  el('content').innerHTML = message + polling + (state.view === 'home' ? renderHome() + enginePanel() : state.view === 'conversation' ? conversation() : state.view === 'library' ? library() : state.view === 'compare' ? compareView() : state.view === 'reports' ? reportsView() : state.view === 'settings' ? settingsView() : showroom());
   renderedRunId = state.run?.run_id;
   if (routeChanged) el('scrollArea').scrollTop = 0;
   const activity = content.querySelector<HTMLDetailsElement>('details.activity'); if (activity && activityOpen) activity.open = true;
@@ -470,24 +538,26 @@ function compareView() {
   const orchCandidate = state.orch?.workspace?.candidate;
   const left = v?.evaluation
     ? `<div class="scoreline"><strong>${v.evaluation.passed} passed</strong><span>${v.evaluation.failed} failed</span><span>${v.evaluation.indeterminate} indeterminate</span><span>${v.evaluation.total} total</span></div>${orchCandidate ? `<p>Candidate <code>${esc(orchCandidate.candidate_id)}</code> \u00b7 ${orchCandidate.routes.length} generated routes. Open Candidate preview for the exact JSON the engine built.</p>` : ''}${v?.repair ? `<p>Selected candidate: ${esc(v.repair.selected_version)} \u00b7 ${esc(v.repair.verdict.replaceAll('_', ' '))}</p>` : ''}`
-    : `<p>No completed investigation is selected yet.</p><p>Run one real job from the workspace first: choose a supported target, confirm its scope, start the run, then return here.</p><button class="pill-btn primary" type="button" data-action="library">${icon('folder-open')} Open Your work</button>`;
+    : engineState.record?.status === 'completed'
+      ? `<p>No hosted investigation selected — your local result is on the right.</p><button class="pill-btn primary" type="button" data-action="library">${icon('folder-open')} Open Your work</button>`
+      : `<p>No completed investigation is selected yet.</p><p>Run one real job from the workspace first: choose a supported target, confirm its scope, start the run, then return here.</p><button class="pill-btn primary" type="button" data-action="library">${icon('folder-open')} Open Your work</button>`;
   let right: string;
   if (rec?.status === 'completed' && rec.public_conformance) {
-    right = `<p>${esc(engineTargetLabel(rec.target))} rebuild finished. Public-ladder conformance: <strong>${rec.public_conformance.passed}/${rec.public_conformance.total}</strong></p>${rec.public_conformance.divergences.length ? `<p>Divergences:</p><ul class="scope-list">${rec.public_conformance.divergences.map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : '<p>No divergences on the public ladder.</p>'}${rec.model?.mode === 'muse-public-repair' ? `<p><strong>Meta Muse stage:</strong> ${esc(rec.model.outcome || 'unverified')} · ${rec.model.called ? 'model called' : 'no call'} · ${rec.model.accepted ? 'public-gated change accepted' : 'compiler retained'}. No held-out tests used.${museReceiptHtml(rec)}</p>` : ''}<p>Compiled routes: ${rec.compiled ? rec.compiled.routes.map(esc).join(' \u00b7 ') : '-'}</p><div class="response-actions"><a class="pill-btn" href="${engineCandidateUrl(rec.id)}" download>${icon('download')} Download candidate spec</a><a class="pill-btn" href="${engineReportUrl(rec.id)}" download>${icon('file-text')} Download measured report</a><button class="pill-btn" type="button" data-action="engine-run">${icon('play')} Run again</button></div>`;
+    right = `<p>${esc(engineTargetLabel(rec.target))} rebuild finished. ${rec.verification ? `Held-out verification: <strong>${esc(rec.verification.score || `${rec.verification.passed ?? '—'}/${rec.verification.total ?? '—'}`)}</strong>` : `Public-ladder conformance: <strong>${rec.public_conformance.passed}/${rec.public_conformance.total}</strong>`}</p>${rec.public_conformance.divergences.length ? `<p>Divergences:</p><ul class="scope-list">${rec.public_conformance.divergences.map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : '<p>No divergences on the measured cases.</p>'}${rec.hypotheses?.length ? `<p>Proven behavior:</p><ul class="scope-list">${rec.hypotheses.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}${rec.unknowns?.length ? `<p>Unknowns (not proven):</p><ul class="scope-list">${rec.unknowns.map(u => `<li>${esc(u)}</li>`).join('')}</ul>` : ''}${rec.model?.mode === 'muse-public-repair' ? `<p><strong>Meta Muse stage:</strong> ${esc(rec.model.outcome || 'unverified')} · ${rec.model.called ? 'model called' : 'no call'} · ${rec.model.accepted ? 'public-gated change accepted' : 'compiler retained'}. No held-out tests used.${museReceiptHtml(rec)}</p>` : ''}<p>Compiled routes: ${rec.compiled ? rec.compiled.routes.map(esc).join(' \u00b7 ') : '-'}</p><div class="response-actions"><a class="pill-btn" href="${engineCandidateUrl(rec.id)}" download>${icon('download')} Download candidate spec</a><a class="pill-btn" href="${engineReportUrl(rec.id)}" download>${icon('file-text')} Download measured report</a><button class="pill-btn" type="button" data-action="${rerunAction(rec)}">${icon('play')} Run again</button></div>`;
   } else if (rec?.status === 'running') {
     right = `<p>${rec.stage === 'muse_public_repair' ? '<strong>Muse is working…</strong> ' : ''}Rebuilding ${esc(engineTargetLabel(rec.target))} now \u00b7 stage: <strong>${esc(rec.stage)}</strong>. This panel updates itself.</p>`;
   } else if (rec?.status === 'failed') {
-    right = `<p>That rebuild failed: ${esc(rec.error || 'unknown error')}</p><button class="pill-btn primary" type="button" data-action="engine-run">${icon('play')} Run again</button>`;
+    right = `<p>That rebuild failed: ${esc(rec.error || 'unknown error')}</p><button class="pill-btn primary" type="button" data-action="${rerunAction(rec)}">${icon('play')} Run again</button>`;
   } else if (engineState.status === 'hosted') {
-    right = `<p>On this hosted page the rebuild engine runs on your own machine, so no run can start here and nothing is simulated.</p><p>Open this app locally with <code>python scripts/investigation_engine.py</code> running, then these buttons rebuild Vikunja or PocketBase for real: probe \u2192 compile \u2192 public conformance.</p>`;
+    right = `<p>On this hosted page the rebuild engine runs on your own machine, so no run can start here and nothing is simulated.</p><p>Run <code>second-source serve</code> to rebuild a local API you own, or <code>python scripts/investigation_engine.py</code> for the pinned presets, then open this workspace locally: probe \u2192 compile \u2192 public conformance.</p>`;
   } else if (engineState.status === 'unavailable') {
-    right = `<p>The local rebuild engine is not running yet.</p><p>Start <code>python scripts/investigation_engine.py</code>, then check again.</p><button class="pill-btn" type="button" data-action="engine-check">${icon('refresh-cw')} Check again</button>`;
+    right = `<p>The local rebuild engine is not running yet.</p><p>Start <code>second-source serve</code> to rebuild your own local API, or <code>python scripts/investigation_engine.py</code> for the pinned presets, then check again.</p><button class="pill-btn" type="button" data-action="engine-check">${icon('refresh-cw')} Check again</button>`;
   } else if (engineState.status === 'unknown') {
     right = `<p>Checking for the local rebuild engine\u2026</p><button class="pill-btn" type="button" data-action="engine-check">${icon('refresh-cw')} Check again</button>`;
   } else {
     right = museOffered()
-      ? `<p>Muse works on every rebuild here, paid from the app's server key (${esc(spendText())}). File Browser and Gitea run deterministic controls; Vikunja and PocketBase get one bounded Muse call each.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="engine-run">${icon('sparkles')} Rebuild Vikunja</button><button class="pill-btn" type="button" data-action="engine-run-pb">${icon('sparkles')} Rebuild PocketBase</button><button class="pill-btn" type="button" data-action="engine-run-fb">${icon('play')} Rebuild File Browser</button><button class="pill-btn" type="button" data-action="engine-run-gitea">${icon('play')} Rebuild Gitea</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div>`
-      : `<p>Choose a supported reference. The local engine probes, compiles, and evaluates it. Muse is not enabled on this engine, so these are real NON_AI controls; no model is called.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="engine-run">${icon('play')} Rebuild Vikunja</button><button class="pill-btn" type="button" data-action="engine-run-pb">${icon('play')} Rebuild PocketBase</button><button class="pill-btn" type="button" data-action="engine-run-fb">${icon('play')} Rebuild File Browser</button><button class="pill-btn" type="button" data-action="engine-run-gitea">${icon('play')} Rebuild Gitea</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div>`;
+      ? `<p>Muse works on every rebuild here, paid from the app's server key (${esc(spendText())}). File Browser and Gitea run deterministic controls; Vikunja and PocketBase get one bounded Muse call each.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="custom-target">${icon('play')} Rebuild my local API</button></div><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="engine-run">${icon('sparkles')} Rebuild Vikunja</button><button class="pill-btn" type="button" data-action="engine-run-pb">${icon('sparkles')} Rebuild PocketBase</button><button class="pill-btn" type="button" data-action="engine-run-fb">${icon('play')} Rebuild File Browser</button><button class="pill-btn" type="button" data-action="engine-run-gitea">${icon('play')} Rebuild Gitea</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div>`
+      : `<p>Choose a supported reference. The local engine probes, compiles, and evaluates it. Muse is not enabled on this engine, so these are real NON_AI controls; no model is called.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="custom-target">${icon('play')} Rebuild my local API</button></div><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="engine-run">${icon('play')} Rebuild Vikunja</button><button class="pill-btn" type="button" data-action="engine-run-pb">${icon('play')} Rebuild PocketBase</button><button class="pill-btn" type="button" data-action="engine-run-fb">${icon('play')} Rebuild File Browser</button><button class="pill-btn" type="button" data-action="engine-run-gitea">${icon('play')} Rebuild Gitea</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div>`;
   }
   return `<section class="single-page ux-page" aria-label="Experiments">
     <p class="ux-page-label">LIVE LOCAL CONTROLS</p><h1>Experiments</h1>
@@ -765,6 +835,9 @@ document.addEventListener('click', event => {
   else if (action === 'engine-run-fb') void runEngineInvestigation('filebrowser-v1');
   else if (action === 'engine-run-gitea') void runEngineInvestigation('gitea-v1');
   else if (action === 'engine-run-pb') void runEngineInvestigation('pocketbase-v1');
+  else if (action === 'custom-target') customTargetDialog(findLoopbackBaseUrl(state.draft));
+  else if (action === 'custom-confirm') void doCustomRun();
+  else if (action === 'custom-rerun') { if (engineState.lastGeneric) void runGenericInvestigation(engineState.lastGeneric); else customTargetDialog(engineState.record?.base_url || ''); }
   else if (action === 'capture-link') captureDialog();
   else if (action === 'capture-confirm') void doCapture();
   else if (action === 'engine-always') { closeDialog(); try { localStorage.setItem('ss-muse-always', '1'); } catch { /* private mode */ } void runEngineInvestigation(engineState.pendingTarget || 'vikunja-v1', 'muse-repair', true); }
@@ -854,8 +927,8 @@ document.addEventListener('input', event => {
   if (!(event.target instanceof HTMLTextAreaElement) || event.target.id !== 'promptInput') return;
   const input = event.target; state.draft = input.value; sessionStorage.setItem('ss-product-draft', state.draft);
   input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
-  const hint = detectReference(input.value); const detection = el('detection'); detection.hidden = !hint;
-  detection.innerHTML = hint ? `${icon('link')} <span><strong>${esc(hint.label)}</strong><br><small>${esc(hint.description)}</small></span>` : ''; renderIcons();
+  const html = detectionHtml(input.value); const detection = el('detection'); detection.hidden = !html;
+  detection.innerHTML = html; renderIcons();
 });
 document.addEventListener('keydown', event => {
   if (event.target instanceof HTMLTextAreaElement && event.target.id === 'promptInput' && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {

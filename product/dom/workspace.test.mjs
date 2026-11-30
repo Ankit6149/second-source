@@ -90,7 +90,7 @@ test('signed-out home is clean: headline and primary actions only', () => {
     const doc = window.document;
     const home = doc.querySelector('.empty-home');
     assert.match(home.textContent, /Rebuild the behavior\. Prove the result\./);
-    assert.match(home.textContent, /authorized link to a verified, runnable replacement/);
+    assert.match(home.textContent, /reconstruct any local API you own/); assert.match(home.textContent, /second-source serve/); assert.match(doc.querySelector('#content').textContent, /bounded demo/); assert.ok(doc.querySelector('#content [data-action="custom-target"]'), 'signed-out primary is the local rebuild');
     assert.ok(home.querySelector('[data-action="select-target"]'), 'new investigation action');
     assert.ok(home.querySelector('[data-action="reports"]'), 'view reports action');
     assert.doesNotMatch(home.textContent, /Signed out:/);
