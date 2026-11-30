@@ -4,10 +4,31 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "second-source"
-version = "0.0.1"
-description = "Scope-aware, auditable black-box reconstruction foundations"
+version = "0.1.0"
+description = "Rebuild the behavior of an authorized API from black-box evidence — and prove the match on held-out tests"
+readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.11"
+keywords = ["black-box-testing", "api", "reconstruction", "mcp", "differential-testing", "reverse-engineering"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Software Development :: Code Generators",
+]
 dependencies = ["pydantic>=2.7,<3", "fastapi==0.162.0", "starlette==1.10.0", "uvicorn==0.54.0"]
+
+[project.scripts]
+second-source = "second_source.cli:main"
+
+[project.urls]
+Homepage = "https://second-source-alpha.vercel.app/"
+Repository = "https://github.com/Ankit6149/second-source"
+Issues = "https://github.com/Ankit6149/second-source/issues"
 
 [project.optional-dependencies]
 cloud = ["psycopg[binary]==3.2.10"]

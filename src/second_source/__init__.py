@@ -1,2 +1,2 @@
-"""Second Source: deterministic reconstruction foundations (G0/G1)."""
-__version__ = "0.0.1"
+"""Second Source: evidence-first reconstruction of authorized software."""
+__version__ = "0.1.0"
