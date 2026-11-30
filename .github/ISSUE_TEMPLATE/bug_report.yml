@@ -1,0 +1,33 @@
+name: Bug report
+description: Something measured, ran, or reported incorrectly
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the exact command and the exact output/error. Redact keys and private target data.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `second-source --version` or the git SHA
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - CLI (investigate / demo / export)
+        - MCP server
+        - Local workspace (serve + product UI)
+        - Emitted project
+        - Legacy preset engine (scripts/)
+        - Docs / website

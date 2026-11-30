@@ -1,0 +1,11 @@
+# Default reviewer for everything. Security-sensitive paths are listed
+# explicitly so changes there always get an owner review.
+* @Ankit6149
+
+/src/second_source/generic/scope.py @Ankit6149
+/src/second_source/generic/client.py @Ankit6149
+/src/second_source/scope_guard.py @Ankit6149
+/src/second_source/providers.py @Ankit6149
+/src/second_source/model_gateway.py @Ankit6149
+/.github/workflows/ @Ankit6149
+/SECURITY.md @Ankit6149
