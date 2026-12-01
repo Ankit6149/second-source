@@ -1,12 +1,47 @@
+# Python
 __pycache__/
-.pytest_cache/
 *.py[cod]
+*$py.class
 *.egg-info/
+.eggs/
+build/
+dist/
 .venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+*.local
+*-debug.log*
+
+# Secrets and environment (never commit real values)
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+
+# Second Source runtime output
 .runs/
 .build/
-dist/
+.second-source/
+second-source-demo/
+reconstructed/
+*-reconstructed/
+supabase/.temp/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs
 *.log

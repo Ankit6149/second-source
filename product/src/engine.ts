@@ -43,6 +43,10 @@ export interface EngineHealth {
   muse_repair_targets: string[];
   vision: { regions: string; regions_endpoint_host: string | null; motion_physics: string };
   spend: { used_usd: number; cap_usd: number };
+  status?: string;
+  version?: string;
+  engine?: string;
+  providers?: string[];
 }
 
 export async function getEngineHealth(): Promise<EngineHealth | null> {
@@ -57,6 +61,10 @@ export async function getEngineHealth(): Promise<EngineHealth | null> {
       muse_repair_targets: Array.isArray(body.muse_repair_targets) ? body.muse_repair_targets.filter(x => typeof x === 'string') : [],
       vision: body.vision && typeof body.vision === 'object' ? body.vision : { regions: 'unconfigured', regions_endpoint_host: null, motion_physics: 'local-non-ai' },
       spend: body.spend && typeof body.spend.used_usd === 'number' && typeof body.spend.cap_usd === 'number' ? body.spend : { used_usd: 0, cap_usd: 15 },
+      status: typeof body.status === 'string' ? body.status : undefined,
+      version: typeof body.version === 'string' ? body.version : undefined,
+      engine: typeof body.engine === 'string' ? body.engine : undefined,
+      providers: Array.isArray(body.providers) ? body.providers.filter(x => typeof x === 'string') : undefined,
     };
   } catch {
     return null;
@@ -69,7 +77,15 @@ export interface EngineInvestigation {
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   stage: string;
   provenance: string;
-  observations?: { count: number; sha256: string };
+  state?: string;
+  base_url?: string | null;
+  name?: string;
+  origin?: string;
+  scope?: { name?: string; base_url?: string; allowed_paths?: string[] };
+  hypotheses?: string[];
+  unknowns?: string[];
+  verification?: { verdict?: string; passed?: number; failed?: number; indeterminate?: number; total?: number; score?: string };
+  observations?: { count: number; sha256?: string };
   compiled?: { routes: string[]; provenance: string; label: string };
   public_conformance?: { passed: number; total: number; divergences: string[] };
   held_out?: { status: string; reason: string };
@@ -117,6 +133,80 @@ export async function createEngineInvestigation(target = 'vikunja-v1', modelMode
     catch { /* preserve status on malformed responses */ }
     throw new Error(`Local engine refused the request (${resp.status})${reason ? ': ' + reason : ''}`);
   }
+  return await resp.json() as EngineInvestigation;
+}
+
+const ENGINE_TARGET_LABELS: Record<string, string> = {
+  'vikunja-v1': 'Vikunja v2.4.0',
+  'pocketbase-v1': 'PocketBase v0.28.4',
+  'filebrowser-v1': 'File Browser v2.63.23',
+  'gitea-v1': 'Gitea 1.22.6',
+};
+
+/** Known presets get their pinned label; anything else shows its own
+ * name or base URL, never a preset it is not. */
+export function engineTargetLabel(target?: string | null, baseUrl?: string | null): string {
+  const name = (target || '').trim();
+  if (name && ENGINE_TARGET_LABELS[name]) return ENGINE_TARGET_LABELS[name];
+  if (name && name !== 'generic-http' && name !== 'custom-api') return name;
+  const url = (baseUrl || '').trim();
+  if (url) return url;
+  return 'Custom local API';
+}
+
+/** Loopback base URL for a custom target. Unlike api.ts validatedOrigin
+ * (an origin for the hosted backend), a path such as /api is allowed.
+ * Returns the trimmed URL without a trailing slash, or '' if invalid. */
+export function validatedLoopbackBaseUrl(value: string): string {
+  const raw = value.trim();
+  if (!raw || raw.length > 2048) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (u.username || u.password || u.search || u.hash) return '';
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
+      || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+    if (!loopback) return '';
+    return raw.replace(/\/+$/, '');
+  } catch { return ''; }
+}
+
+/** First loopback URL mentioned in free text, validated; '' if none. */
+export function findLoopbackBaseUrl(text: string): string {
+  const match = text.match(/\bhttps?:\/\/[^\s<>"']+/i)?.[0] || '';
+  return match ? validatedLoopbackBaseUrl(match.replace(/[).,;]+$/, '')) : '';
+}
+
+export interface GenericInvestigationOptions {
+  base_url: string;
+  name?: string;
+  allowed_paths?: string[];
+  reset_path?: string;
+  model_patch?: boolean;
+  provider?: string;
+  run_immediately?: boolean;
+}
+
+/** Generic-engine create body: only the fields the caller actually set. */
+export function buildGenericInvestigationBody(options: GenericInvestigationOptions): Record<string, unknown> {
+  const body: Record<string, unknown> = { base_url: options.base_url };
+  if (options.name) body.name = options.name;
+  if (options.allowed_paths && options.allowed_paths.length) body.allowed_paths = options.allowed_paths;
+  if (options.reset_path) body.reset_path = options.reset_path;
+  if (options.model_patch !== undefined) body.model_patch = options.model_patch;
+  if (options.provider) body.provider = options.provider;
+  if (options.run_immediately !== undefined) body.run_immediately = options.run_immediately;
+  return body;
+}
+
+export async function createGenericInvestigation(options: GenericInvestigationOptions): Promise<EngineInvestigation> {
+  const resp = await engineFetch('/engine/v1/investigations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(buildGenericInvestigationBody(options)),
+  }, 10000);
+  if (!resp.ok) throw new Error(await engineError(resp));
   return await resp.json() as EngineInvestigation;
 }
 

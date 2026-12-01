@@ -1,0 +1,23 @@
+name: Feature request
+description: A capability, target shape, or workflow you need
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The workflow and where Second Source falls short today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should it behave, and how would we verify it on held-out cases?
+    validations:
+      required: true
+  - type: textarea
+    id: target
+    attributes:
+      label: Example target (optional)
+      description: Shape of the API/CLI (auth style, OpenAPI available?, statefulness). No private URLs or secrets.
