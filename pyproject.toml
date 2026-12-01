@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "second-source"
 version = "0.1.0"
-description = "Rebuild the behavior of an authorized API from black-box evidence — and prove the match on held-out tests"
+description = "Rebuild the behavior of authorized software from black-box evidence — and prove the match on held-out tests"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
