@@ -110,7 +110,7 @@ jobs:
         working-directory: product
       # Only the explicit screenshots generated using synthetic sessions; no ZIP,
       # browser profile, storage, trace, cookies or credentials are uploaded.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && inputs.upload_screenshots
         with:
           name: synthetic-browser-screenshots-${{ matrix.os }}
