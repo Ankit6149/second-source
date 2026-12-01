@@ -19,7 +19,7 @@ Point Second Source at an authorized local HTTP API and get a runnable reconstru
 ## Quickstart
 
 ~~~bash
-pip install git+https://github.com/Ankit6149/second-source@feat/real-app-v1
+pip install git+https://github.com/Ankit6149/second-source@v0.1.0
 
 # 60-second demo: reconstructs the bundled Notes API end-to-end, no key, no external service
 second-source demo
@@ -54,7 +54,7 @@ Second Source ships a local **stdio MCP server** with **12 tools**: 4 legacy evi
 Install once (the MCP SDK is an optional dependency):
 
 ~~~bash
-pip install "second-source[mcp] @ git+https://github.com/Ankit6149/second-source@feat/real-app-v1"
+pip install "second-source[mcp] @ git+https://github.com/Ankit6149/second-source@v0.1.0"
 second-source mcp   # speaks MCP over stdin/stdout; your agent host launches this
 ~~~
 

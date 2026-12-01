@@ -115,7 +115,7 @@ kept only on measured held-out improvement — see
 Use Python 3.11+. From a release install:
 
 ```sh
-pip install "second-source[mcp] @ git+https://github.com/Ankit6149/second-source@feat/real-app-v1"
+pip install "second-source[mcp] @ git+https://github.com/Ankit6149/second-source@v0.1.0"
 second-source mcp
 ```
 
