@@ -176,7 +176,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="second-source",
-        description="Rebuild the behavior of an authorized API. "
+        description="Rebuild the behavior of software you own. "
                     "Prove the match on held-out cases.")
     parser.add_argument("--version", action="version",
                         version=f"second-source {__version__}")

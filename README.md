@@ -2,9 +2,9 @@
 
 ![Second Source — Rebuild the behavior. Prove the match.](assets/readme-hero.svg)
 
-**Rebuild the behavior of an authorized API. Prove the match on held-out cases.**
+**Rebuild the behavior of software you own. Prove the match on held-out cases.**
 
-Point Second Source at an authorized local HTTP API and get a runnable reconstruction, an inferred behavioral specification, and an evidence report that shows exactly which held-out cases matched — and which did not.
+Point Second Source at software you own or are authorized to investigate — today through its local HTTP interface — and get a runnable reconstruction, an inferred behavioral specification, and an evidence report that shows exactly which held-out cases matched — and which did not.
 
 [Quickstart](#quickstart) · [How it works](#how-second-source-works) · [What works today](#what-works-today) · [MCP for coding agents](#mcp-for-coding-agents) · [Try it locally](#try-it-locally) · [Architecture](#system-architecture)
 
@@ -94,7 +94,7 @@ The default engine is a deterministic **NON_AI** compiler — **no model key is 
 **Scope:** loopback targets only by default. A non-loopback target is refused unless you explicitly pass `--allow-remote` with an authorization statement that you own or are authorized to test it (recorded in every report). Cloud metadata endpoints are always refused. Redirects are never followed (a 3xx is recorded, not chased), encoded path tricks fail closed, exports refuse to overwrite existing files unless forced, and the local engine API validates the loopback Host and honors an optional `SECOND_SOURCE_ENGINE_TOKEN` bearer token. Remote probing via HTTP/MCP additionally requires the operator to set `SECOND_SOURCE_ALLOW_REMOTE=1` — callers cannot self-authorize it. See [SECURITY.md](SECURITY.md).
 
 > [!IMPORTANT]
-> **What this project is — and is not.** Second Source reconstructs **an authorized local HTTP API with an OpenAPI document** (CRUD-shaped APIs work best): probe wave → inferred spec → held-out differential verification → emitted runnable FastAPI project. It does **not** clone arbitrary websites, extract source code, or guarantee full behavior equivalence. CRUD-shaped APIs work best; standalone routes are low-confidence replay (see [limitations](docs/GENERIC_ENGINE.md#limitations)). The earlier pinned presets (Vikunja, File Browser, Gitea, PocketBase) remain available through the legacy local engine `scripts/investigation_engine.py` with their measured results below. Do not treat hosted execution, local candidate conformance, or historic model-only scores as interchangeable.
+> **What this project is — and is not.** Second Source is a behavioral software reconstructor: it studies how authorized software behaves and builds an independent, verifiable replacement. This release investigates software through **a local HTTP API with an OpenAPI document** (CRUD-shaped services work best): probe wave → inferred spec → held-out differential verification → emitted runnable FastAPI project. It does **not** clone arbitrary websites, extract source code, or guarantee full behavior equivalence. Standalone routes are low-confidence replay (see [limitations](docs/GENERIC_ENGINE.md#limitations)). The earlier pinned presets (Vikunja, File Browser, Gitea, PocketBase) remain available through the legacy local engine `scripts/investigation_engine.py` with their measured results below. Do not treat hosted execution, local candidate conformance, or historic model-only scores as interchangeable.
 
 ## The idea
 
