@@ -9,7 +9,7 @@ idna==3.20
 opentelemetry-api==1.45.2
 psycopg==3.2.10
 psycopg-binary==3.2.10
-pydantic==2.14.2
+pydantic==2.14.4
 pydantic-core==2.50.2
 starlette==1.10.0
 typing-extensions==4.16.0
