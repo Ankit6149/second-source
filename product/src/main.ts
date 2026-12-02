@@ -1,4 +1,4 @@
-﻿import './fonts.css';
+import './fonts.css';
 import './design.css';
 import './product.css';
 import './workspace.css';
@@ -14,7 +14,7 @@ import { clearOwnerNotes, loadNotes, saveNotes } from './notes';
 import { acceptsRunRevision, executionDefinitelyRefused, outcomeConfirmed, pollFailureMessage, pollRetryDelay } from './polling';
 import { HISTORICAL_LEDGER, PROVENANCE_META, compiledScoreText, metaArmScoreText, provenanceClass, vikunjaRecord, type EvidenceProvenance } from './evidence';
 import { capabilityEnabled, targetCapabilities } from './capabilities';
-import { createEngineInvestigation, createGenericInvestigation, engineTargetLabel, findLoopbackBaseUrl, validatedLoopbackBaseUrl, getEngineHealth, requestAssist, requestCapture, getEngineInvestigation, engineCandidateUrl, engineReportUrl, type CaptureResult, type EngineHealth, type EngineInvestigation, type GenericInvestigationOptions } from './engine';
+import { controlEngineInvestigation, createEngineInvestigation, createGenericInvestigation, engineTargetLabel, findLoopbackBaseUrl, validatedLoopbackBaseUrl, getEngineEvents, getEngineHealth, requestAssist, requestCapture, getEngineInvestigation, engineCandidateUrl, engineReportUrl, type CaptureResult, type EngineEvent, type EngineHealth, type EngineInvestigation, type GenericInvestigationOptions } from './engine';
 import { SCOREBOARD, SOURCE_OPTIONS, OUTCOME_LABEL, buildManifest, buildReadme, buildReportHtml, buildReportMarkdown, runOutcome, stageIndex } from './workbench';
 import { renderInvestigationWorkspace } from './investigation_workspace';
 
@@ -34,8 +34,8 @@ const state: {
   uncertain: false, actionUncertain: null, executionError: null, busy: false, executing: false, epoch: 0, muse: { pending: false, replies: {} } };
 const api = new Api(apiOrigin, () => state.session?.access_token || null);
 let pollTimer: number | undefined;
-const engineState: { status: 'unknown' | 'available' | 'unavailable' | 'hosted'; record: EngineInvestigation | null; poll: number | undefined; health: EngineHealth | null; pendingTarget: string | null; lastGeneric: GenericInvestigationOptions | null } =
-  { status: 'unknown', record: null, poll: undefined, health: null, pendingTarget: null, lastGeneric: null };
+const engineState: { status: 'unknown' | 'available' | 'unavailable' | 'hosted'; record: EngineInvestigation | null; poll: number | undefined; health: EngineHealth | null; pendingTarget: string | null; lastGeneric: GenericInvestigationOptions | null; events: EngineEvent[] } =
+  { status: 'unknown', record: null, poll: undefined, health: null, pendingTarget: null, lastGeneric: null, events: [] };
 let currentDialogReturn: HTMLElement | null = null;
 let renderedRunId: string | undefined;
 
@@ -140,6 +140,39 @@ function genericDetailsHtml(rec: EngineInvestigation): string {
   return parts.join('');
 }
 
+/** Interactive Lab controls for a running generic investigation. */
+function labControlsHtml(rec: EngineInvestigation): string {
+  const stage = rec.state || rec.stage || '';
+  const parts: string[] = ['<div class="ux-action-row">'];
+  if (stage === 'paused' || stage === 'waiting_for_human_auth') parts.push(`<button class="pill-btn primary" type="button" data-action="lab-resume">${icon('play')} Resume</button>`);
+  else parts.push(`<button class="pill-btn" type="button" data-action="lab-pause">${icon('pause')} Pause</button>`);
+  parts.push(`<button class="pill-btn" type="button" data-action="lab-cancel">${icon('square')} Cancel run</button>`);
+  parts.push('</div>');
+  if (stage === 'waiting_for_approval' && rec.pending_step) {
+    const step = rec.pending_step;
+    parts.push(`<p class="component-note"><strong>Approval needed:</strong> ${esc(step.method)} ${esc(step.path)} <code>(${esc(step.name)})</code> — this mutates the target.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="lab-approve" data-step="${esc(step.name)}">${icon('check')} Approve this step</button><button class="pill-btn" type="button" data-action="lab-approve-all">Approve all remaining</button></div>`);
+  }
+  if (stage === 'paused') parts.push('<p class="component-note">Paused by you. Nothing is being sent to the target.</p>');
+  if (stage === 'waiting_for_human_auth') parts.push('<p class="component-note"><strong>Session expired.</strong> Sign in again (re-run <code>second-source capture-session</code> for captured sessions), then Resume — the rejected request is retried once.</p>');
+  const recent = engineState.events.slice(-12).reverse();
+  if (recent.length) {
+    const line = (e: EngineEvent) => e.kind === 'step_observed'
+      ? `${esc(e.method || '')} ${esc(e.path || '')} -> ${esc(e.status ?? '')}${e.actor && e.actor !== 'default' ? ` as ${esc(e.actor)}` : ''}`
+      : `${esc(e.kind)}${e.state ? `: ${esc(e.state)}` : ''}${e.command ? `: ${esc(e.command)}` : ''}`;
+    parts.push(`<p><strong>Live timeline:</strong></p><ul class="scope-list">${recent.map(e => `<li>${line(e)}</li>`).join('')}</ul>`);
+  }
+  return parts.join('');
+}
+async function labControl(command: 'pause' | 'resume' | 'cancel' | 'approve' | 'approve_all', step?: string) {
+  const rec = engineState.record;
+  if (!rec) return;
+  try {
+    await controlEngineInvestigation(rec.id, command, step);
+    engineState.record = await getEngineInvestigation(rec.id);
+    try { engineState.events = await getEngineEvents(rec.id); } catch { /* timeline is best-effort */ }
+  } catch (error) { setError(error); }
+  render();
+}
 function rerunAction(rec: EngineInvestigation): string {
   if (rec.verification || rec.base_url) return 'custom-rerun';
   return rec.target === 'pocketbase-v1' ? 'engine-run-pb' : rec.target === 'filebrowser-v1' ? 'engine-run-fb' : rec.target === 'gitea-v1' ? 'engine-run-gitea' : 'engine-run';
@@ -159,7 +192,7 @@ function enginePanel() {
       ? `<p>The local engine is running${engineState.health?.engine ? ` (${esc(engineState.health.engine)}${engineState.health.version ? ` ${esc(engineState.health.version)}` : ''})` : ''}. Rebuild a local API you own, or open Experiments for the four pinned presets. Muse-assisted preset runs use the app's server key (${esc(spendText())}); one bounded call per run, kept only if fresh public conformance improves.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="custom-target">${icon('play')} Rebuild my local API</button><button class="pill-btn" type="button" data-action="experiments">${icon('flask-conical')} Pinned presets in Experiments</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div><p class="component-note">No sign-in needed for local rebuilds. No held-out tests enter model context; failures are reported, not scored as success.</p>`
       : `<p>The local engine is running${engineState.health?.engine ? ` (${esc(engineState.health.engine)}${engineState.health.version ? ` ${esc(engineState.health.version)}` : ''})` : ''}. Point it at a local API you own — it probes, compiles an independent candidate, and verifies the match. Deterministic no-model runs; Muse is not enabled on this engine. The four pinned presets live in Experiments.</p><div class="ux-action-row"><button class="pill-btn primary" type="button" data-action="custom-target">${icon('play')} Rebuild my local API</button><button class="pill-btn" type="button" data-action="experiments">${icon('flask-conical')} Pinned presets in Experiments</button></div><div class="ux-action-row"><button class="pill-btn" type="button" data-action="capture-link">${icon('link')} Observe a link</button></div><p class="component-note">No sign-in needed for local rebuilds.</p>`;
   } else if (rec.status === 'running') {
-    body = `<p>${rec.stage === 'muse_public_repair' ? '<strong>Muse is working on your rebuild…</strong> ' : ''}Running… stage: <strong>${esc(rec.stage)}</strong> (investigation ${esc(rec.id)}). This page refreshes itself; do not start another run meanwhile.</p>`;
+    body = `<p>${rec.stage === 'muse_public_repair' ? '<strong>Muse is working on your rebuild…</strong> ' : ''}Running… stage: <strong>${esc(rec.stage)}</strong> (investigation ${esc(rec.id)}). This page refreshes itself; do not start another run meanwhile.</p>${(rec.verification || rec.base_url) ? labControlsHtml(rec) : ''}`;
   } else if (rec.status === 'failed') {
     body = `<p class="component-note">Investigation ${esc(rec.id)} failed: ${esc(rec.error || 'unknown error')}</p><button class="pill-btn" data-action="${rerunAction(rec)}">${icon('play')} Run again</button>`;
   } else {
@@ -196,6 +229,7 @@ async function runGenericInvestigation(options: GenericInvestigationOptions) {
       if (!engineState.record || engineState.record.status !== 'running') { window.clearInterval(engineState.poll); return; }
       try {
         engineState.record = await getEngineInvestigation(engineState.record.id);
+        try { engineState.events = await getEngineEvents(engineState.record.id); } catch { /* timeline is best-effort */ }
         if (engineState.record.status !== 'running') window.clearInterval(engineState.poll);
         render();
       } catch { window.clearInterval(engineState.poll); }
@@ -205,7 +239,7 @@ async function runGenericInvestigation(options: GenericInvestigationOptions) {
   }
 }
 function customTargetDialog(prefill = '') {
-  showDialog('Rebuild my local API', `<p>Point the local engine at an API you own on this machine. It discovers routes from <code>/openapi.json</code>, probes only the paths you allow, compiles an independent candidate, and verifies it on fresh held-out cases. Deterministic: no model call, no sign-in.</p><p><label for="customBaseUrl">Base URL (loopback only)</label><input id="customBaseUrl" type="url" inputmode="url" placeholder="http://127.0.0.1:8000" value="${esc(prefill)}" maxlength="2048" style="width:100%"></p><p><label for="customPaths">Allowed paths, one per line</label><textarea id="customPaths" rows="3" style="width:100%">/**</textarea></p><p><label for="customReset">Reset path (optional, POSTed before each scenario)</label><input id="customReset" type="text" placeholder="/__reset__" maxlength="256" style="width:100%"></p><small class="component-note">One path per line, e.g. <code>/tasks/**</code> — <code>/**</code> allows every discovered path. <code>/openapi.json</code> is always fetched for discovery.</small><label class="check-row"><input type="checkbox" id="customPermission"> I own this API or am authorized to test it.</label><p id="customError" class="field-error" role="alert" hidden></p><div class="dialog-actions"><button class="pill-btn" data-action="close-dialog">Cancel</button><button class="pill-btn primary" data-action="custom-confirm">${icon('play')} Start reconstruction</button></div>`, 'custom-target');
+  showDialog('Rebuild my local API', `<p>Point the local engine at an API you own on this machine. It discovers routes from <code>/openapi.json</code>, probes only the paths you allow, compiles an independent candidate, and verifies it on fresh held-out cases. Deterministic: no model call, no sign-in.</p><p><label for="customBaseUrl">Base URL (loopback only)</label><input id="customBaseUrl" type="url" inputmode="url" placeholder="http://127.0.0.1:8000" value="${esc(prefill)}" maxlength="2048" style="width:100%"></p><p><label for="customPaths">Allowed paths, one per line</label><textarea id="customPaths" rows="3" style="width:100%">/**</textarea></p><p><label for="customReset">Reset path (optional, POSTed before each scenario)</label><input id="customReset" type="text" placeholder="/__reset__" maxlength="256" style="width:100%"></p><small class="component-note">One path per line, e.g. <code>/tasks/**</code> — <code>/**</code> allows every discovered path. <code>/openapi.json</code> is always fetched for discovery.</small><label class="check-row"><input type="checkbox" id="customApprove"> Interactive mode: ask me before every mutating probe (pause / approve / cancel live).</label><label class="check-row"><input type="checkbox" id="customPermission"> I own this API or am authorized to test it.</label><p id="customError" class="field-error" role="alert" hidden></p><div class="dialog-actions"><button class="pill-btn" data-action="close-dialog">Cancel</button><button class="pill-btn primary" data-action="custom-confirm">${icon('play')} Start reconstruction</button></div>`, 'custom-target');
   document.getElementById('customBaseUrl')?.focus();
 }
 async function doCustomRun() {
@@ -213,6 +247,7 @@ async function doCustomRun() {
   const pathsRaw = (document.getElementById('customPaths') as HTMLTextAreaElement | null)?.value || '';
   const reset = (document.getElementById('customReset') as HTMLInputElement | null)?.value.trim() || '';
   const permission = (document.getElementById('customPermission') as HTMLInputElement | null)?.checked === true;
+  const approveMutations = (document.getElementById('customApprove') as HTMLInputElement | null)?.checked === true;
   const fail = (message: string, fieldId: string) => { const box = document.getElementById('customError'); if (box) { box.hidden = false; box.textContent = message; } document.getElementById(fieldId)?.focus(); };
   const baseUrl = validatedLoopbackBaseUrl(raw);
   if (engineState.status !== 'available') { fail('Start the local engine first (second-source serve), then Check again on Home.', 'customBaseUrl'); return; }
@@ -222,7 +257,7 @@ async function doCustomRun() {
   const allowed = pathsRaw.split(/\r?\n/).map(p => p.trim()).filter(Boolean);
   if (!allowed.length) { fail('List at least one allowed path, e.g. /tasks/** — or /** for every discovered path.', 'customPaths'); return; }
   closeDialog();
-  const options: GenericInvestigationOptions = { base_url: baseUrl, allowed_paths: allowed, ...(reset ? { reset_path: reset } : {}) };
+  const options: GenericInvestigationOptions = { base_url: baseUrl, allowed_paths: allowed, ...(reset ? { reset_path: reset } : {}), ...(approveMutations ? { require_approval_for_mutations: true } : {}) };
   engineState.lastGeneric = options;
   await runGenericInvestigation(options);
 }
@@ -239,6 +274,7 @@ async function runEngineInvestigation(target = 'vikunja-v1', modelMode: 'none' |
       if (!engineState.record || engineState.record.status !== 'running') { window.clearInterval(engineState.poll); return; }
       try {
         engineState.record = await getEngineInvestigation(engineState.record.id);
+        try { engineState.events = await getEngineEvents(engineState.record.id); } catch { /* timeline is best-effort */ }
         if (engineState.record.status !== 'running') window.clearInterval(engineState.poll);
         render();
       } catch { window.clearInterval(engineState.poll); }
@@ -545,7 +581,7 @@ function compareView() {
   if (rec?.status === 'completed' && rec.public_conformance) {
     right = `<p>${esc(engineTargetLabel(rec.target))} rebuild finished. ${rec.verification ? `Held-out verification: <strong>${esc(rec.verification.score || `${rec.verification.passed ?? '—'}/${rec.verification.total ?? '—'}`)}</strong>` : `Public-ladder conformance: <strong>${rec.public_conformance.passed}/${rec.public_conformance.total}</strong>`}</p>${rec.public_conformance.divergences.length ? `<p>Divergences:</p><ul class="scope-list">${rec.public_conformance.divergences.map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : '<p>No divergences on the measured cases.</p>'}${rec.hypotheses?.length ? `<p>Proven behavior:</p><ul class="scope-list">${rec.hypotheses.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}${rec.unknowns?.length ? `<p>Unknowns (not proven):</p><ul class="scope-list">${rec.unknowns.map(u => `<li>${esc(u)}</li>`).join('')}</ul>` : ''}${rec.model?.mode === 'muse-public-repair' ? `<p><strong>Meta Muse stage:</strong> ${esc(rec.model.outcome || 'unverified')} · ${rec.model.called ? 'model called' : 'no call'} · ${rec.model.accepted ? 'public-gated change accepted' : 'compiler retained'}. No held-out tests used.${museReceiptHtml(rec)}</p>` : ''}<p>Compiled routes: ${rec.compiled ? rec.compiled.routes.map(esc).join(' \u00b7 ') : '-'}</p><div class="response-actions"><a class="pill-btn" href="${engineCandidateUrl(rec.id)}" download>${icon('download')} Download candidate spec</a><a class="pill-btn" href="${engineReportUrl(rec.id)}" download>${icon('file-text')} Download measured report</a><button class="pill-btn" type="button" data-action="${rerunAction(rec)}">${icon('play')} Run again</button></div>`;
   } else if (rec?.status === 'running') {
-    right = `<p>${rec.stage === 'muse_public_repair' ? '<strong>Muse is working…</strong> ' : ''}Rebuilding ${esc(engineTargetLabel(rec.target))} now \u00b7 stage: <strong>${esc(rec.stage)}</strong>. This panel updates itself.</p>`;
+    right = `<p>${rec.stage === 'muse_public_repair' ? '<strong>Muse is working…</strong> ' : ''}Rebuilding ${esc(engineTargetLabel(rec.target))} now \u00b7 stage: <strong>${esc(rec.stage)}</strong>. This panel updates itself.</p>${(rec.verification || rec.base_url) ? labControlsHtml(rec) : ''}`;
   } else if (rec?.status === 'failed') {
     right = `<p>That rebuild failed: ${esc(rec.error || 'unknown error')}</p><button class="pill-btn primary" type="button" data-action="${rerunAction(rec)}">${icon('play')} Run again</button>`;
   } else if (engineState.status === 'hosted') {
@@ -827,6 +863,11 @@ document.addEventListener('click', event => {
   else if (action === 'execute') void execute();
   else if (action === 'refresh') void refresh();
   else if (action === 'engine-check') void refreshEngine();
+  else if (action === 'lab-pause') void labControl('pause');
+  else if (action === 'lab-resume') void labControl('resume');
+  else if (action === 'lab-cancel') void labControl('cancel');
+  else if (action === 'lab-approve') void labControl('approve', target.dataset.step);
+  else if (action === 'lab-approve-all') void labControl('approve_all');
   else if (action === 'engine-run') void runEngineInvestigation();
   else if (action === 'engine-run-muse') void runEngineInvestigation('vikunja-v1');
   else if (action === 'engine-confirm-muse') { closeDialog(); void runEngineInvestigation('vikunja-v1', 'muse-repair'); }

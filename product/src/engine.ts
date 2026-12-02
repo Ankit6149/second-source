@@ -71,6 +71,20 @@ export async function getEngineHealth(): Promise<EngineHealth | null> {
   }
 }
 
+export interface EngineEvent {
+  ts: string;
+  kind: string;
+  state?: string;
+  phase?: string;
+  name?: string;
+  method?: string;
+  path?: string;
+  status?: number;
+  actor?: string;
+  command?: string;
+  step?: string | null;
+}
+
 export interface EngineInvestigation {
   id: string;
   target: string;
@@ -78,6 +92,7 @@ export interface EngineInvestigation {
   stage: string;
   provenance: string;
   state?: string;
+  pending_step?: { name: string; method: string; path: string; actor?: string } | null;
   base_url?: string | null;
   name?: string;
   origin?: string;
@@ -184,6 +199,7 @@ export interface GenericInvestigationOptions {
   allowed_paths?: string[];
   reset_path?: string;
   model_patch?: boolean;
+  require_approval_for_mutations?: boolean;
   provider?: string;
   run_immediately?: boolean;
 }
@@ -194,6 +210,7 @@ export function buildGenericInvestigationBody(options: GenericInvestigationOptio
   if (options.name) body.name = options.name;
   if (options.allowed_paths && options.allowed_paths.length) body.allowed_paths = options.allowed_paths;
   if (options.reset_path) body.reset_path = options.reset_path;
+  if (options.require_approval_for_mutations) body.require_approval_for_mutations = true;
   if (options.model_patch !== undefined) body.model_patch = options.model_patch;
   if (options.provider) body.provider = options.provider;
   if (options.run_immediately !== undefined) body.run_immediately = options.run_immediately;
@@ -208,6 +225,29 @@ export async function createGenericInvestigation(options: GenericInvestigationOp
   }, 10000);
   if (!resp.ok) throw new Error(await engineError(resp));
   return await resp.json() as EngineInvestigation;
+}
+
+export type EngineControlCommand = 'pause' | 'resume' | 'cancel' | 'approve' | 'approve_all';
+
+export async function controlEngineInvestigation(
+  id: string, command: EngineControlCommand, step?: string,
+): Promise<{ id: string; control: { command: string; approved: string[] } }> {
+  const resp = await engineFetch(
+    `/engine/v1/investigations/${encodeURIComponent(id)}/control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(step ? { command, step } : { command }),
+    }, 10000);
+  if (!resp.ok) throw new Error(await engineError(resp));
+  return await resp.json() as { id: string; control: { command: string; approved: string[] } };
+}
+
+export async function getEngineEvents(id: string): Promise<EngineEvent[]> {
+  const resp = await engineFetch(
+    `/engine/v1/investigations/${encodeURIComponent(id)}/events`, {}, 10000);
+  if (!resp.ok) throw new Error(await engineError(resp));
+  const body = await resp.json() as { events?: EngineEvent[] };
+  return Array.isArray(body.events) ? body.events : [];
 }
 
 export async function getEngineInvestigation(id: string): Promise<EngineInvestigation> {

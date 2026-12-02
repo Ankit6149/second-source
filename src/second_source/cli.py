@@ -18,7 +18,14 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, providers
-from .generic.scope import GenericScope
+from .generic.sandbox import (
+    ContainerSandbox,
+    ContainerTargetConfig,
+    ProcessSandbox,
+    ProcessTargetConfig,
+    SandboxError,
+)
+from .generic.scope import GenericScope, PersonaScope
 from .generic.service import InvestigationService, default_runs_root
 
 
@@ -85,19 +92,52 @@ def cmd_demo(args: argparse.Namespace) -> int:
         server.should_exit = True
 
 
-def cmd_investigate(args: argparse.Namespace) -> int:
+def _parse_personas(args: argparse.Namespace) -> tuple[PersonaScope, ...]:
+    personas: list[PersonaScope] = []
+    for raw in args.persona_login or []:
+        parts = raw.split(":")
+        if len(parts) != 3 or not all(parts):
+            raise SystemExit(
+                f"invalid --persona-login {raw!r}; "
+                "expected NAME:USERNAME_ENV:PASSWORD_ENV")
+        personas.append(PersonaScope(
+            name=parts[0], login_username_env=parts[1],
+            login_password_env=parts[2]))
+    for raw in args.persona_auth or []:
+        parts = raw.split(":")
+        if len(parts) != 2 or not all(parts):
+            raise SystemExit(
+                f"invalid --persona-auth {raw!r}; expected NAME:HEADER_ENV")
+        personas.append(PersonaScope(name=parts[0], auth_header_env=parts[1]))
+    return tuple(personas)
+
+
+def _investigate_at(args: argparse.Namespace, url: str) -> int:
     steps = None
     if args.steps:
         steps = json.loads(Path(args.steps).read_text(encoding="utf-8"))
     service = InvestigationService()
     scope = GenericScope(
-        name=args.name, base_url=args.url,
+        name=args.name, base_url=url,
         allowed_paths=tuple(args.paths or ["/**"]),
         reset_path=args.reset_path, auth_header_env=args.auth_env,
+        login_path=args.login_path,
+        login_username_env=args.login_username_env,
+        login_password_env=args.login_password_env,
+        login_token_field=args.login_token_field,
+        login_grant=args.login_grant,
+        device_authorization_path=args.device_auth_path,
+        oauth_client_id_env=args.oauth_client_id_env,
+        oauth_client_secret_env=args.oauth_client_secret_env,
+        oauth_refresh_token_env=args.oauth_refresh_token_env,
+        oauth_scope=args.oauth_scope,
+        personas=_parse_personas(args),
+        session_ref=args.session_ref,
+        require_approval_for_mutations=args.require_approval,
         allow_remote=args.allow_remote, authorization=args.authorization,
         max_requests=args.max_requests)
     created = service.create(scope)
-    print(f"investigation {created['id']} created; probing {args.url} ...")
+    print(f"investigation {created['id']} created; probing {url} ...")
     report = service.run(created["id"], seed=args.seed,
                          model_patch=args.model_patch,
                          provider=args.provider, custom_steps=steps)
@@ -109,6 +149,82 @@ def cmd_investigate(args: argparse.Namespace) -> int:
     print(f"evidence: {default_runs_root() / created['id']} "
           "(report.md, spec.json, observations.json)")
     return 0 if report.get("state") == "completed" else 1
+
+
+def cmd_investigate(args: argparse.Namespace) -> int:
+    if args.container_image:
+        command = None
+        if args.container_command:
+            try:
+                command = json.loads(args.container_command)
+            except json.JSONDecodeError as err:
+                raise SystemExit(
+                    f"invalid --container-command JSON: {err}") from err
+        try:
+            sandbox = ContainerSandbox(ContainerTargetConfig(
+                image=args.container_image,
+                internal_port=args.container_port,
+                command=command,
+                health_path=args.sandbox_health_path,
+                ready_timeout_s=args.sandbox_ready_timeout,
+                env_allowlist=tuple(args.sandbox_env or ())))
+            sandbox.start()
+        except SandboxError as err:
+            raise SystemExit(
+                f"container target failed to start: {err}") from err
+        print(f"container target ready at {sandbox.base_url} "
+              f"({sandbox.receipt()['backend']})")
+        try:
+            return _investigate_at(args, sandbox.base_url)
+        finally:
+            sandbox.stop()
+    if args.sandbox_command:
+        try:
+            argv = json.loads(args.sandbox_command)
+        except json.JSONDecodeError as err:
+            raise SystemExit(
+                f"invalid --sandbox-command JSON: {err}") from err
+        if not isinstance(argv, list) or not argv \
+                or not all(isinstance(part, str) for part in argv):
+            raise SystemExit(
+                '--sandbox-command must be a JSON array of strings, '
+                'e.g. \'["python", "-m", "app", "--port", "{port}"]\'')
+        sandbox = ProcessSandbox(ProcessTargetConfig(
+            argv=argv,
+            cwd=Path(args.sandbox_cwd) if args.sandbox_cwd else None,
+            health_path=args.sandbox_health_path,
+            ready_timeout_s=args.sandbox_ready_timeout,
+            env_allowlist=tuple(args.sandbox_env or ())))
+        try:
+            sandbox.start()
+        except SandboxError as err:
+            raise SystemExit(f"sandbox target failed to start: {err}") from err
+        print(f"sandbox target ready at {sandbox.base_url} "
+              f"({sandbox.receipt()['backend']})")
+        try:
+            return _investigate_at(args, sandbox.base_url)
+        finally:
+            sandbox.stop()
+    if not args.url:
+        raise SystemExit(
+            "provide a target URL or --sandbox-command to start one")
+    return _investigate_at(args, args.url)
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    service = InvestigationService()
+    try:
+        result = service.check(args.investigation_id)
+    except FileNotFoundError as err:
+        raise SystemExit(f"check failed: {err}") from err
+    print(f"check {result['investigation']}: {result['score']} "
+          f"({result['verdict']}) vs baseline {result['baseline_score']} "
+          f"— {'REGRESSION' if result['regression'] else 'no regression'}")
+    for mismatch in result.get("mismatches", [])[:10]:
+        print(f"  mismatch: {mismatch.get('step')} "
+              f"ref={mismatch.get('reference_status')} "
+              f"cand={mismatch.get('candidate_status')}")
+    return 0 if not result["regression"] else 1
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -173,6 +289,26 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return mcp_main()
 
 
+def cmd_capture_session(args: argparse.Namespace) -> int:
+    from .generic.browser_capture import BrowserCaptureError, capture_session
+
+    print(f"Opening {args.url} in a browser. Sign in yourself "
+          "(including any MFA), then return here.")
+    try:
+        receipt = capture_session(
+            args.url, args.ref, channel=args.channel,
+            token_storage_key=args.token_storage_key)
+    except BrowserCaptureError as err:
+        raise SystemExit(f"session capture failed: {err}") from err
+    print(f"captured session {receipt['ref']!r}: "
+          f"cookies={receipt['cookie_names']} "
+          f"token={receipt['token_captured']} "
+          f"protection={receipt['protection']}")
+    print(f"use it with: second-source investigate <url> "
+          f"--session-ref {receipt['ref']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="second-source",
@@ -191,7 +327,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     inv = sub.add_parser("investigate",
                          help="reconstruct an authorized local HTTP API")
-    inv.add_argument("url", help="base URL, e.g. http://127.0.0.1:8000")
+    inv.add_argument("url", nargs="?", default=None,
+                     help="base URL, e.g. http://127.0.0.1:8000 "
+                          "(omit with --sandbox-command)")
+    inv.add_argument("--sandbox-command", default=None, metavar="JSON",
+                     help="start the target from a JSON argv array; "
+                          "{port} is replaced with a free loopback port")
+    inv.add_argument("--sandbox-cwd", default=None,
+                     help="working directory for --sandbox-command")
+    inv.add_argument("--container-image", default=None, metavar="IMAGE@sha256:...",
+                     help="start the target in a hardened container "
+                          "(digest-pinned image; needs Docker/Podman, "
+                          "fails closed without one)")
+    inv.add_argument("--container-port", type=int, default=8000,
+                     help="port the app listens on inside the container")
+    inv.add_argument("--container-command", default=None, metavar="JSON",
+                     help="optional JSON argv overriding the image command")
+    inv.add_argument("--sandbox-health-path", default="/health",
+                     help="readiness path for --sandbox-command")
+    inv.add_argument("--sandbox-ready-timeout", type=float, default=30.0,
+                     help="seconds to wait for the sandbox target")
+    inv.add_argument("--sandbox-env", action="append", metavar="VAR",
+                     help="env var to pass through to the sandbox "
+                          "command (repeatable)")
     inv.add_argument("--name", default="custom-api")
     inv.add_argument("--paths", action="append", metavar="PATTERN",
                      help="allowed path pattern (repeatable); default /**")
@@ -199,11 +357,47 @@ def build_parser() -> argparse.ArgumentParser:
                      help="POSTed before each scenario to reset state")
     inv.add_argument("--auth-env", default=None, metavar="VAR",
                      help="env var holding the Authorization header value")
+    inv.add_argument("--login-path", default=None, metavar="PATH",
+                     help="JSON login endpoint (e.g. /login) for a scripted sign-in")
+    inv.add_argument("--login-username-env", default=None, metavar="VAR",
+                     help="env var holding the test-account username")
+    inv.add_argument("--login-password-env", default=None, metavar="VAR",
+                     help="env var holding the test-account password")
+    inv.add_argument("--login-token-field", default="access_token",
+                     help="token field in the login JSON response (dotted path ok)")
+    inv.add_argument("--login-grant", default="json",
+                     choices=("json", "client_credentials", "refresh_token",
+                              "device"),
+                     help="login style: JSON username/password (default) "
+                          "or an OAuth form grant against --login-path "
+                          "(the token endpoint)")
+    inv.add_argument("--device-auth-path", default=None, metavar="PATH",
+                     help="device authorization endpoint for --login-grant device")
+    inv.add_argument("--oauth-client-id-env", default=None, metavar="VAR",
+                     help="env var holding the OAuth client id")
+    inv.add_argument("--oauth-client-secret-env", default=None, metavar="VAR",
+                     help="env var holding the OAuth client secret")
+    inv.add_argument("--oauth-refresh-token-env", default=None, metavar="VAR",
+                     help="env var holding a refresh token")
+    inv.add_argument("--oauth-scope", default=None,
+                     help="OAuth scope string for token/device grants")
+    inv.add_argument("--persona-login", action="append", metavar="NAME:U:P",
+                     help="extra test user via login recipe: "
+                          "NAME:USERNAME_ENV:PASSWORD_ENV (repeatable)")
+    inv.add_argument("--persona-auth", action="append", metavar="NAME:VAR",
+                     help="extra test user via static header: "
+                          "NAME:HEADER_ENV (repeatable)")
     inv.add_argument("--allow-remote", action="store_true",
                      help="allow non-loopback (requires --authorization)")
     inv.add_argument("--authorization", default="",
                      help="recorded statement that you own/are authorized "
                           "to test the remote target")
+    inv.add_argument("--session-ref", default=None, metavar="NAME",
+                     help="captured browser session in the local vault "
+                          "(see capture-session)")
+    inv.add_argument("--require-approval", action="store_true",
+                     help="require interactive approval before each "
+                          "mutating probe step")
     inv.add_argument("--max-requests", type=int, default=300)
     inv.add_argument("--seed", type=int, default=7)
     inv.add_argument("--steps", default=None,
@@ -216,6 +410,12 @@ def build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--provider", default=None,
                      choices=sorted(providers.PROVIDERS))
     inv.set_defaults(fn=cmd_investigate)
+
+    chk = sub.add_parser(
+        "check", help="regression-check a stored candidate against "
+                      "its live reference (exit 1 on regression)")
+    chk.add_argument("investigation_id")
+    chk.set_defaults(fn=cmd_check)
 
     lst = sub.add_parser("list", help="list investigations")
     lst.add_argument("--json", action="store_true")
@@ -242,6 +442,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp = sub.add_parser("mcp", help="stdio MCP server for coding agents")
     mcp.set_defaults(fn=cmd_mcp)
+
+    cap = sub.add_parser(
+        "capture-session",
+        help="sign in manually in a browser; store the session locally")
+    cap.add_argument("url", help="sign-in page URL")
+    cap.add_argument("--ref", required=True,
+                     help="vault reference name for later --session-ref")
+    cap.add_argument("--channel", default="msedge",
+                     help="browser channel (msedge, chrome)")
+    cap.add_argument("--token-storage-key", default=None,
+                     help="localStorage key holding an access token")
+    cap.set_defaults(fn=cmd_capture_session)
     return parser
 
 
