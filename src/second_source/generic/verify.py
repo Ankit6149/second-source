@@ -40,11 +40,31 @@ def compare_runs(reference: list[dict[str, Any]],
         name = ref["name"]
         cand = cand_by_name.get(name)
         row: dict[str, Any] = {"step": name, "intent": ref.get("intent", "")}
-        if ref.get("transport_error") or ref.get("binding_failed") or cand is None:
+        if ref.get("transport_error") or ref.get("binding_failed"):
             indeterminate += 1
             row["result"] = "indeterminate"
-            row["reason"] = ("reference unreachable or binding failed"
-                             if cand is not None else "candidate step missing")
+            row["reason"] = "reference unreachable or binding failed"
+            details.append(row)
+            continue
+        if cand is None or cand.get("transport_error") or cand.get("binding_failed"):
+            # A candidate that never executed is a candidate failure,
+            # never an indeterminate result the verdict can absorb.
+            failed += 1
+            row["result"] = "failed"
+            row["reason"] = ("candidate step missing" if cand is None
+                             else "candidate step failed to execute")
+            cand_status = int(cand["status"]) if cand is not None else None
+            row.update({"reference_status": int(ref["status"]),
+                        "candidate_status": cand_status})
+            mismatches.append({
+                "step": name, "intent": ref.get("intent", ""),
+                "reference_status": int(ref["status"]),
+                "candidate_status": cand_status,
+                "reference": ref.get("normalized", normalize(ref.get("body"))),
+                "candidate": (cand.get("normalized", normalize(cand.get("body")))
+                              if cand is not None else None),
+                "reason": row["reason"],
+            })
             details.append(row)
             continue
         ref_status, cand_status = int(ref["status"]), int(cand["status"])
@@ -70,7 +90,8 @@ def compare_runs(reference: list[dict[str, Any]],
                     "candidate_status": cand_status})
         details.append(row)
     total = passed + failed + indeterminate
-    if passed and not failed:
+    determinate = passed + failed
+    if passed and not failed and not indeterminate:
         verdict = "match_on_measured_cases"
     elif passed:
         verdict = "partial_match"
@@ -80,6 +101,8 @@ def compare_runs(reference: list[dict[str, Any]],
         "verdict": verdict,
         "passed": passed, "failed": failed,
         "indeterminate": indeterminate, "total": total,
+        "determinate": determinate,
+        "determinate_rate": round(determinate / total, 6) if total else 0.0,
         "score": f"{passed}/{total}",
         "mismatches": mismatches,
         "details": details,

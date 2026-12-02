@@ -14,6 +14,7 @@ import ipaddress
 import os
 import socket
 from fnmatch import fnmatchcase
+from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
@@ -60,6 +61,32 @@ def match_path(path: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
+class PersonaScope(StrictModel):
+    """An additional test identity, by env-var names only.
+
+    Personas let probes act as a second signed-in user so per-user data
+    isolation can be measured instead of assumed. Credential values are
+    never stored — only the names of the environment variables holding
+    them (same rule as the default actor).
+    """
+
+    name: str
+    auth_header_env: str | None = None
+    login_username_env: str | None = None
+    login_password_env: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean or clean in ("anonymous", "default") or not all(
+                ch.isalnum() or ch in "-_" for ch in clean):
+            raise ValueError(
+                "persona name must be [A-Za-z0-9_-]+ and not "
+                "'anonymous'/'default'")
+        return clean
+
+
 class GenericScope(StrictModel):
     name: str = "custom-api"
     base_url: str
@@ -67,6 +94,23 @@ class GenericScope(StrictModel):
     allowed_methods: tuple[str, ...] = KNOWN_METHODS
     auth_header_name: str = "Authorization"
     auth_header_env: str | None = None
+    login_path: str | None = None
+    login_username_env: str | None = None
+    login_password_env: str | None = None
+    login_username_field: str = "username"
+    login_password_field: str = "password"
+    login_token_field: str = "access_token"
+    login_token_header: str = "Authorization"
+    login_token_prefix: str = "Bearer "
+    personas: tuple[PersonaScope, ...] = ()
+    session_ref: str | None = None
+    login_grant: str = "json"
+    device_authorization_path: str | None = None
+    oauth_client_id_env: str | None = None
+    oauth_client_secret_env: str | None = None
+    oauth_refresh_token_env: str | None = None
+    oauth_scope: str | None = None
+    require_approval_for_mutations: bool = False
     reset_path: str | None = None
     allow_remote: bool = False
     authorization: str = ""
@@ -87,6 +131,28 @@ class GenericScope(StrictModel):
         if ".." in parts.path.split("/") or "\\" in parts.path:
             raise ValueError("base_url path must be a plain prefix like /api")
         return value.strip().rstrip("/")
+
+    @field_validator("login_path", "reset_path", "device_authorization_path")
+    @classmethod
+    def _clean_hook_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = "/" + value.strip().lstrip("/")
+        if any(ch in clean for ch in "%?#;") or ".." in clean.split("/") \
+                or "\\" in clean or "//" in clean:
+            raise ValueError("hook path must be a plain path like /login")
+        return clean
+
+    @field_validator("login_grant")
+    @classmethod
+    def _clean_login_grant(cls, value: str) -> str:
+        clean = value.strip().lower()
+        if clean not in ("json", "client_credentials", "refresh_token",
+                         "device"):
+            raise ValueError(
+                "login_grant must be json, client_credentials, "
+                "refresh_token, or device")
+        return clean
 
     @field_validator("allowed_methods")
     @classmethod
@@ -192,6 +258,11 @@ class GenericScope(StrictModel):
             return
         if method == "POST" and self.reset_path and clean == self.reset_path:
             return
+        if method == "POST" and self.login_path and clean == self.login_path:
+            return
+        if method == "POST" and self.device_authorization_path \
+                and clean == self.device_authorization_path:
+            return
         if not match_path(clean, self.allowed_paths):
             raise ScopeViolation(f"path outside allowed scope: {clean}")
 
@@ -209,6 +280,71 @@ class GenericScope(StrictModel):
                 f"auth env var {self.auth_header_env} is not set"
             )
         return {self.auth_header_name: value}
+
+    def login_credentials(self) -> tuple[str, str] | None:
+        """Username/password for the scripted login recipe, by env name.
+
+        Values are read at login time only and never persisted; only the
+        env-var names live in the scope. Fail closed on any gap.
+        """
+        if not self.login_path:
+            return None
+        if not self.login_username_env or not self.login_password_env:
+            raise ScopeViolation(
+                "login recipe requires login_username_env and "
+                "login_password_env (env-var names, never values)")
+        values = []
+        for name in (self.login_username_env, self.login_password_env):
+            if name.upper() in PROVIDER_KEY_ENVS:
+                raise ScopeViolation(
+                    f"refusing to use provider credential env var {name} "
+                    "as a target login credential")
+            value = os.environ.get(name, "")
+            if not value:
+                raise ScopeViolation(f"login credential env var {name} is not set")
+            values.append(value)
+        return values[0], values[1]
+
+    def for_persona(self, persona: PersonaScope) -> "GenericScope":
+        """Scope view carrying one persona's credential references."""
+        update: dict[str, Any] = {"session_ref": None}
+        if persona.auth_header_env:
+            update["auth_header_env"] = persona.auth_header_env
+            update["login_path"] = None
+        if persona.login_username_env or persona.login_password_env:
+            update["login_username_env"] = persona.login_username_env
+            update["login_password_env"] = persona.login_password_env
+            update["auth_header_env"] = None
+        return self.model_copy(update=update)
+
+    def _env_secret(self, name: str | None, what: str,
+                    required: bool = True) -> str | None:
+        if not name:
+            if required:
+                raise ScopeViolation(
+                    f"{what} requires an env-var name in the scope")
+            return None
+        if name.upper() in PROVIDER_KEY_ENVS:
+            raise ScopeViolation(
+                f"refusing to use provider credential env var {name} "
+                f"as {what}")
+        value = os.environ.get(name, "")
+        if not value:
+            if required:
+                raise ScopeViolation(f"{what} env var {name} is not set")
+            return None
+        return value
+
+    def oauth_client(self) -> tuple[str, str | None]:
+        client_id = self._env_secret(self.oauth_client_id_env,
+                                      "oauth client id") or ""
+        secret = self._env_secret(self.oauth_client_secret_env,
+                                   "oauth client secret", required=False)
+        return client_id, secret
+
+    def oauth_refresh_token(self) -> str:
+        return self._env_secret(self.oauth_refresh_token_env,
+                                "oauth refresh token") or ""
 
     def public_dict(self) -> dict:
         data = self.model_dump()

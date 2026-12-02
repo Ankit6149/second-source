@@ -18,7 +18,10 @@ Behavior is defined by spec.json and executed by the embedded
 interpreter below — the same code the verifier measured.
 Run:  pip install -r requirements.txt && uvicorn app:app --port 8000
 """
+import hashlib
 import json
+import os
+import sqlite3
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -30,6 +33,58 @@ _APP_FOOTER = '''
 
 SPEC = json.loads((Path(__file__).parent / "spec.json").read_text(encoding="utf-8"))
 _engine = CandidateApp(SPEC)
+
+# Optional persistence: set SECOND_SOURCE_STATE_FILE to a SQLite path
+# and collection state (items, id counters, per-user owners) survives
+# restarts. Unset (default) keeps the measured in-memory behavior.
+_STATE_FILE = os.environ.get("SECOND_SOURCE_STATE_FILE", "")
+
+
+def _load_state() -> None:
+    if not _STATE_FILE or not Path(_STATE_FILE).exists():
+        return
+    try:
+        with sqlite3.connect(_STATE_FILE) as conn:
+            row = conn.execute(
+                "SELECT payload FROM ss_state WHERE id = 1").fetchone()
+        if not row:
+            return
+        data = json.loads(row[0])
+    except Exception:
+        return
+    for key, value in (data.get("store") or {}).items():
+        if key in _engine._store and isinstance(value, list):
+            _engine._store[key] = value
+    for key, value in (data.get("counters") or {}).items():
+        if key in _engine._counters:
+            _engine._counters[key] = int(value)
+    for key, value in (data.get("owners") or {}).items():
+        if key in _engine._owners and isinstance(value, dict):
+            _engine._owners[key] = {str(k): str(v) for k, v in value.items()}
+
+
+def _save_state() -> None:
+    if not _STATE_FILE:
+        return
+    payload = json.dumps({
+        "store": _engine._store,
+        "counters": _engine._counters,
+        "owners": _engine._owners,
+    }, default=str)
+    try:
+        with sqlite3.connect(_STATE_FILE) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS ss_state "
+                "(id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+            conn.execute(
+                "INSERT OR REPLACE INTO ss_state (id, payload) "
+                "VALUES (1, ?)", (payload,))
+            conn.commit()
+    except Exception:
+        pass
+
+
+_load_state()
 
 app = FastAPI(title="Second Source reconstruction", version="1.0.0")
 
@@ -48,6 +103,7 @@ def index():
 @app.post("/__reset__")
 def reset():
     _engine.reset()
+    _save_state()
     return {"reset": True}
 
 
@@ -60,7 +116,16 @@ async def dispatch(path: str, request: Request):
             payload = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             payload = None
-    status, body = _engine.handle(request.method, "/" + path, payload)
+    _cred = request.headers.get("authorization") \
+        or request.headers.get("cookie") or ""
+    authenticated = bool(_cred)
+    actor = hashlib.sha256(_cred.encode()).hexdigest()[:12] \
+        if _cred else "anonymous"
+    status, body = _engine.handle(request.method, "/" + path, payload,
+                                  authenticated=authenticated, actor=actor,
+                                  query=dict(request.query_params))
+    if request.method != "GET":
+        _save_state()
     if body is None:
         return Response(status_code=status)
     return JSONResponse(status_code=status, content=body)
@@ -229,7 +294,9 @@ def emit_project(*, out_dir: str | Path, spec: dict[str, Any],
             "(hypotheses + unknowns included)\n"
             "- `REPORT.md` — measured held-out conformance\n"
             "- `test_conformance.py` — replay of the public probe cases\n\n"
-            "State is in-memory; `POST /__reset__` clears it.\n"
+            "State is in-memory by default; set "
+            "`SECOND_SOURCE_STATE_FILE=state.db` to persist it in "
+            "SQLite across restarts. `POST /__reset__` clears it.\n"
         ),
     }
     for name, content in files.items():

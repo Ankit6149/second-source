@@ -62,17 +62,25 @@ class CandidateApp:
         self._counters: dict[str, int] = {
             path: 0 for path in self.spec.get("collections", {})
         }
+        self._owners: dict[str, dict[str, str]] = {
+            path: {} for path in self.spec.get("collections", {})
+        }
 
     # -- routing ------------------------------------------------------
-    def handle(self, method: str, path: str, payload=None):
+    def handle(self, method: str, path: str, payload=None,
+               authenticated: bool = True, actor: str = "default",
+               query: dict | None = None):
         method = method.upper()
         path = "/" + path.strip().strip("/")
         for coll_path, coll in self.spec.get("collections", {}).items():
             if path == coll_path:
+                if coll.get("auth", {}).get("requires_auth") \
+                        and not authenticated:
+                    return self._error(coll, "unauthorized")
                 if method == "GET":
-                    return self._list(coll_path, coll)
+                    return self._list(coll_path, coll, actor, query or {})
                 if method == "POST":
-                    return self._create(coll_path, coll, payload or {})
+                    return self._create(coll_path, coll, payload or {}, actor)
             item_path = coll.get("item_path")
             if item_path:
                 pattern = "^" + _re.sub(
@@ -81,14 +89,17 @@ class CandidateApp:
                         r"\{", "{").replace(r"\}", "}")) + "$"
                 match = _re.match(pattern, path)
                 if match:
+                    if coll.get("auth", {}).get("requires_auth") \
+                            and not authenticated:
+                        return self._error(coll, "unauthorized")
                     ident = match.group(1)
                     if method == "GET":
-                        return self._get(coll_path, coll, ident)
+                        return self._get(coll_path, coll, ident, actor)
                     if method in ("PUT", "PATCH"):
                         return self._update(coll_path, coll, ident,
-                                            payload or {}, method)
+                                            payload or {}, method, actor)
                     if method == "DELETE":
-                        return self._delete(coll_path, coll, ident)
+                        return self._delete(coll_path, coll, ident, actor)
         for route in self.spec.get("standalone", []):
             pattern = "^" + _re.sub(
                 r"\{[^}]+\}", r"[^/]+",
@@ -119,6 +130,21 @@ class CandidateApp:
                 return item
         return None
 
+    def _isolated(self, coll: dict) -> bool:
+        return coll.get("auth", {}).get("isolation") == "per_user"
+
+    def _visible(self, coll_path: str, coll: dict, item: dict,
+                 actor: str) -> bool:
+        if not self._isolated(coll):
+            return True
+        return self._owners.get(coll_path, {}).get(
+            str(item.get(coll["id_field"]))) == actor
+
+    def _denied(self, coll: dict, missing_kind: str, ident: str):
+        if coll.get("auth", {}).get("isolation_denied_status") == 403:
+            return self._error(coll, "forbidden", ident)
+        return self._error(coll, missing_kind, ident)
+
     def _validate(self, coll: dict, payload: dict, *, partial: bool):
         """Return (cleaned, error_kind). error_kind None means valid."""
         if not isinstance(payload, dict):
@@ -142,6 +168,9 @@ class CandidateApp:
                 if rule.get("trim"):
                     value = value.strip()
                 if rule.get("nonempty") and value == "":
+                    if "empty" in coll.get("statuses", {}) or \
+                            "empty" in coll.get("error_templates", {}):
+                        return None, "empty"
                     return None, "validation"
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 if "minimum" in rule and value < rule["minimum"]:
@@ -152,13 +181,17 @@ class CandidateApp:
         return cleaned, None
 
     def _check_unique(self, coll_path: str, coll: dict, cleaned: dict,
-                      exclude: dict | None = None) -> bool:
+                      exclude: dict | None = None,
+                      actor: str = "default") -> bool:
         for name, rule in coll["fields"].items():
             if not rule.get("unique") or name not in cleaned:
                 continue
             mine = cleaned[name]
             for other in self._store[coll_path]:
                 if other is exclude or name not in other:
+                    continue
+                if self._isolated(coll) and not self._visible(
+                        coll_path, coll, other, actor):
                     continue
                 theirs = other[name]
                 if (rule.get("unique_case_insensitive")
@@ -170,23 +203,57 @@ class CandidateApp:
         return True
 
     # -- operations ---------------------------------------------------
-    def _list(self, coll_path: str, coll: dict):
-        items = [self._project(coll, it) for it in self._store[coll_path]]
+    @staticmethod
+    def _paginate(coll: dict, items: list, query: dict) -> list:
+        pagination = coll.get("pagination") or {}
+        style = pagination.get("style")
+
+        def _int(name, default):
+            try:
+                return int(query.get(name, default))
+            except (TypeError, ValueError):
+                return default
+
+        if style == "limit_offset":
+            offset = max(_int(pagination.get("offset_param", "offset"), 0), 0)
+            limit_raw = query.get(pagination.get("limit_param", "limit"))
+            if limit_raw is None:
+                return items[offset:]
+            return items[offset:offset + max(_int(
+                pagination.get("limit_param", "limit"), 0), 0)]
+        if style == "page_size":
+            page = max(_int(pagination.get("page_param", "page"), 1), 1)
+            size_raw = query.get(pagination.get("size_param", "size"))
+            if size_raw is None:
+                return items
+            size = max(_int(pagination.get("size_param", "size"), 0), 0)
+            start = (page - 1) * size
+            return items[start:start + size]
+        return items
+
+    def _list(self, coll_path: str, coll: dict, actor: str = "default",
+              query: dict | None = None):
+        visible = [it for it in self._store[coll_path]
+                   if self._visible(coll_path, coll, it, actor)]
+        total = len(visible)
+        page = self._paginate(coll, visible, query or {})
+        items = [self._project(coll, it) for it in page]
         wrapper = coll.get("list_wrapper")
         if wrapper:
             body = {wrapper: items}
             for key, kind in coll.get("list_meta", {}).items():
                 if kind == "count":
-                    body[key] = len(items)
+                    body[key] = total
         else:
             body = items
         return coll["statuses"].get("list", 200), body
 
-    def _create(self, coll_path: str, coll: dict, payload: dict):
+    def _create(self, coll_path: str, coll: dict, payload: dict,
+                actor: str = "default"):
         cleaned, err = self._validate(coll, payload, partial=False)
         if err:
             return self._error(coll, err)
-        if not self._check_unique(coll_path, coll, cleaned):
+        if not self._check_unique(coll_path, coll, cleaned, actor=actor):
             return self._error(coll, "conflict")
         item = dict(cleaned)
         id_field = coll["id_field"]
@@ -199,24 +266,32 @@ class CandidateApp:
             if server_field != id_field and server_field not in item:
                 item[server_field] = _now_iso()
         self._store[coll_path].append(item)
+        if self._isolated(coll):
+            self._owners[coll_path][str(item[id_field])] = actor
         return coll["statuses"].get("create", 201), self._project(coll, item)
 
-    def _get(self, coll_path: str, coll: dict, ident: str):
+    def _get(self, coll_path: str, coll: dict, ident: str,
+             actor: str = "default"):
         item = self._find(coll_path, coll, ident)
         if item is None:
             return self._error(coll, "not_found", ident)
+        if not self._visible(coll_path, coll, item, actor):
+            return self._denied(coll, "not_found", ident)
         return coll["statuses"].get("get", 200), self._project(coll, item)
 
     def _update(self, coll_path: str, coll: dict, ident: str,
-                payload: dict, method: str):
+                payload: dict, method: str, actor: str = "default"):
         item = self._find(coll_path, coll, ident)
         if item is None:
             return self._error(coll, "not_found", ident)
+        if not self._visible(coll_path, coll, item, actor):
+            return self._denied(coll, "not_found", ident)
         partial = method == "PATCH"
         cleaned, err = self._validate(coll, payload, partial=partial)
         if err:
             return self._error(coll, err)
-        if not self._check_unique(coll_path, coll, cleaned, exclude=item):
+        if not self._check_unique(coll_path, coll, cleaned,
+                                   exclude=item, actor=actor):
             return self._error(coll, "conflict")
         if partial:
             item.update(cleaned)
@@ -228,11 +303,15 @@ class CandidateApp:
             item.update({**cleaned, **keep})
         return coll["statuses"].get("update", 200), self._project(coll, item)
 
-    def _delete(self, coll_path: str, coll: dict, ident: str):
+    def _delete(self, coll_path: str, coll: dict, ident: str,
+                actor: str = "default"):
         item = self._find(coll_path, coll, ident)
         if item is None:
             return self._error(coll, "delete_missing", ident)
+        if not self._visible(coll_path, coll, item, actor):
+            return self._denied(coll, "delete_missing", ident)
         self._store[coll_path].remove(item)
+        self._owners.get(coll_path, {}).pop(str(ident), None)
         status = coll["statuses"].get("delete", 204)
         if status == 204:
             return status, None
@@ -256,6 +335,7 @@ def run_candidate_steps(spec: dict, steps: list[dict]) -> list[dict]:
         try:
             path = resolve_bindings(step["path"], step_results)
             payload = resolve_bindings(step.get("json"), step_results)
+            query = resolve_bindings(step.get("query"), step_results)
         except (KeyError, IndexError, TypeError) as err:
             results.append({"name": name, "method": step["method"],
                             "path": step["path"], "status": 0,
@@ -263,7 +343,11 @@ def run_candidate_steps(spec: dict, steps: list[dict]) -> list[dict]:
                             "normalized": None, "binding_failed": True})
             step_results[name] = {}
             continue
-        status, body = app.handle(step["method"], str(path), payload)
+        status, body = app.handle(
+            step["method"], str(path), payload,
+            authenticated=step.get("actor", "default") != "anonymous",
+            actor=step.get("actor", "default"),
+            query=query if isinstance(query, dict) else None)
         step_results[name] = body
         results.append({"name": name, "method": step["method"].upper(),
                         "path": str(path), "path_template": step["path"],
