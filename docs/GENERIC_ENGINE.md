@@ -38,7 +38,7 @@ any request is sent if it falls outside scope
 | Path allowlist | Only paths matching `allowed_paths` may be probed. Patterns are anchored: exact match, `/foo/*` (exactly one more segment), `/foo/**` (deep). Default is `/**`; prefer tighter patterns such as `/notes/**`. Paths containing `..`, backslashes, or `//` are rejected. Steps generated outside scope are filtered out and recorded as skipped, never sent. |
 | Method allowlist | Only `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, further restricted by `allowed_methods`. |
 | Budgets | `max_requests` (default 300, max 5000), `timeout_s` (default 10s), and `max_body_bytes` (default 256 KiB) bound every run. The report records `requests_made`. |
-| Auth by env-var name only | `auth_header_env` names an environment variable holding the `Authorization` header value (header name configurable via `auth_header_name`). The value is read per-request by the local client and never written into specs, observations, or reports — only the variable *name* is stored. If the named variable is unset, the run fails closed with `ScopeViolation`. |
+| Auth by env-var name only | `auth_header_env` names an environment variable holding the `Authorization` header value (header name configurable via `auth_header_name`); a scripted login recipe (`login_path` + `login_username_env`/`login_password_env`) captures a bearer token and/or session cookies into the in-memory session driver. Values are read per-request / at login time by the local client and never written into specs, observations, or reports — only variable *names* are stored. If a named variable is unset, or login yields no token/cookie, the run fails closed with `ScopeViolation`. When credentials are configured, anonymous boundary probes (`actor: "anonymous"`) settle which collections reject unauthenticated access, and the candidate enforces that boundary. |
 | Reset hook | If `reset_path` is set, it is POSTed before each scenario to reset target state and is excluded from the discovered route set (it is infrastructure, not a route to reconstruct). |
 
 ## Discovery
@@ -242,6 +242,18 @@ Each investigation persists under
 | `spec.json` | The inferred behavioral spec (rules + hypotheses + unknowns). |
 | `verification.json` | Held-out reference run + full comparison result. |
 | `report.json` / `report.md` | State, origin label, verification summary, spec SHA-256, `requests_made`, hypotheses, unknowns, mismatches. |
+| `control.json` | Interactive control state (`run`/`pause`/`cancel` + approved step names). Written atomically; the Lab and HTTP `POST /{id}/control` drive it. With `require_approval_for_mutations`, every mutating step (including the reset canary create) blocks in `waiting_for_approval` until approved by name. |
+| `events.jsonl` | Append-only timeline: state transitions, control commands, and per-step observations (method/path/status/actor only — never bodies or secrets). Served at `GET /{id}/events`. |
+
+Captured browser sessions (L2) live outside run artifacts in
+`~/.second-source/vault/<ref>.json` (DPAPI-encrypted on Windows).
+`second-source capture-session <url> --ref NAME` lets the operator sign
+in personally in a real browser (MFA included); investigations then
+pass `--session-ref NAME` and the driver loads cookies/token in memory
+only. A run can also start its own trusted local target with
+`investigate --sandbox-command '<JSON argv>'` (Stage-1 process
+lifecycle: free loopback port, env allowlist, readiness wait,
+guaranteed stop — not isolation for untrusted code).
 
 `export_project` (`generic/emit.py:emit_project`, CLI `--out` / `export`,
 MCP `second_source_export_project`) writes a standalone runnable project:
@@ -314,10 +326,25 @@ recorded in the report and leave the NON_AI result unchanged.
   Field rules are inferred from the declared request schema plus probes;
   APIs with untyped or undocumented bodies get types guessed from one create
   sample — recorded under `unknowns`, not hidden.
-- **Auth is a static header value from an env var only.** No login flows,
-  OAuth, cookie sessions, token refresh, or per-user data isolation are
-  probed or reconstructed. The secret value never enters artifacts, but the
-  engine does send it to the (in-scope) target on each request.
+- **Auth covers static headers, scripted JSON logins, OAuth form
+  grants, and captured browser sessions.** The login recipe captures a
+  token/cookies in memory for the run; `login_grant` additionally
+  supports `client_credentials`, `refresh_token`, and the OAuth
+  **device flow** (user code surfaced as a `device_code` event /
+  `waiting_for_human_auth` state; the driver only polls).
+  Authorization-code flows are handled by signing in personally in a
+  real browser via `capture-session` and reusing `--session-ref`.
+  Anonymous boundary and second-persona probes settle whether
+  collections reject unauthenticated access and whether data is
+  per-user isolated (the candidate enforces both; credential
+  *validation* itself is not reconstructed — the emitted app treats
+  any presented Authorization/Cookie header as authenticated, keyed
+  by a hash of the presented credential). A mid-run 401 pauses in
+  `waiting_for_human_auth` for re-authentication instead of recording
+  misleading failures. Roles beyond measured personas, and token
+  refresh *rotation* semantics beyond re-login, stay under
+  `unknowns`. Secret values never enter artifacts, but the engine
+  does send them to the (in-scope) target on each request.
 - **No pagination inference yet.** Page/limit parameters, cursors, totals,
   filtering, and sorting semantics are not probed; list ordering beyond the
   observed snapshots is unproven. Pagination is listed under `unknowns` for
@@ -344,5 +371,29 @@ local engine (`scripts/investigation_engine.py`), not of this generic engine:
 Vikunja 19/19, File Browser 7/7, Gitea 6/6 public, PocketBase 9/9 baseline.
 Keep those provenances separate; do not present any of them as generic-engine
 scores or as whole-application equivalence.
+
+## Sandbox tiers, benchmarks, release gates
+
+Targets can be brought up by the engine itself. **Stage 1**
+(`--sandbox-command '<JSON argv>'`) manages an operator-trusted local
+process lifecycle: free loopback port, readiness wait, canary-proven
+reset, guaranteed teardown. It is a lifecycle manager, not a security
+boundary. **Stage 2** (`--container-image IMAGE@sha256:<64 hex>`,
+`--container-port`, `--container-command '<JSON argv>'`) runs the
+target in a hardened container: digest-pinned image required, internal
+network with loopback-only publish, read-only filesystem with tmpfs,
+all capabilities dropped, `no-new-privileges`, unprivileged user,
+memory/CPU/PID limits, env allowlist, forced cleanup. When no
+Docker/Podman binary exists it raises `SandboxUnavailable` and stops;
+it never silently downgrades untrusted code to a host process.
+
+The **public benchmark corpus** (`benchmarks/`) runs full
+investigations against targets the engine has never seen the source
+of — validation quirks (including distinct error bodies per failure
+class), `limit`/`offset` pagination, and login + per-user isolation —
+and publishes every result in `benchmarks/SCOREBOARD.md`. Run it with
+`python -m benchmarks.run_benchmarks`. Releases are gated on the
+corpus plus the full test sweep; see
+[RELEASE_GATES.md](RELEASE_GATES.md).
 
 

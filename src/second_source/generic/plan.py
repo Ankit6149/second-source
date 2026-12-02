@@ -66,6 +66,7 @@ def routes_from_openapi(doc: dict[str, Any]) -> list[dict[str, Any]]:
     for path, operations in sorted(doc.get("paths", {}).items()):
         if not isinstance(operations, dict):
             continue
+        path_parameters = operations.get("parameters") or []
         for method, operation in operations.items():
             if method.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
                 continue
@@ -76,10 +77,19 @@ def routes_from_openapi(doc: dict[str, Any]) -> list[dict[str, Any]]:
                 if isinstance(media, dict) and "schema" in media:
                     request_schema = _resolve_ref(doc, media["schema"]) or {}
                     break
+            query_params: list[str] = []
+            for param in list(path_parameters) + list(
+                    (operation or {}).get("parameters") or []):
+                resolved = _resolve_ref(doc, param)
+                if isinstance(resolved, dict) \
+                        and resolved.get("in") == "query" \
+                        and isinstance(resolved.get("name"), str):
+                    query_params.append(resolved["name"])
             routes.append({
                 "method": method.upper(),
                 "path": path,
                 "request_schema": request_schema if isinstance(request_schema, dict) else {},
+                "query_params": query_params,
             })
     return routes
 
@@ -112,7 +122,9 @@ def group_collections(routes: list[dict[str, Any]]) -> tuple[list[dict], list[di
                 None,
             )
             entry = {"collection": path, "item": item, "methods": methods,
-                     "item_methods": by_path.get(item, {}) if item else {}}
+                     "item_methods": by_path.get(item, {}) if item else {},
+                     "list_query_params": methods["GET"].get(
+                         "query_params", [])}
             collections.append(entry)
             consumed.add(path)
             if item:
@@ -135,12 +147,29 @@ def _sample_body(schema: dict[str, Any], rng: random.Random, tag: str,
 
 
 def _step(name: str, method: str, path: str, intent: str,
-          payload: Any = None) -> dict[str, Any]:
+          payload: Any = None, query: dict[str, Any] | None = None
+          ) -> dict[str, Any]:
     step: dict[str, Any] = {"name": name, "method": method, "path": path,
                             "intent": intent}
     if payload is not None:
         step["json"] = payload
+    if query is not None:
+        step["query"] = query
     return step
+
+
+def _pagination_plan(coll: dict[str, Any]) -> dict[str, str] | None:
+    """Recognize common pagination parameter shapes for the list route."""
+    names = list(coll.get("list_query_params") or [])
+    if "limit" in names and "offset" in names:
+        return {"style": "limit_offset", "limit_param": "limit",
+                "offset_param": "offset"}
+    if "page" in names:
+        for size_name in ("size", "per_page", "page_size", "limit"):
+            if size_name in names:
+                return {"style": "page_size", "page_param": "page",
+                        "size_param": size_name}
+    return None
 
 
 def _concrete(path: str, bind: str) -> str:
@@ -172,6 +201,24 @@ def collection_probe_steps(coll: dict[str, Any], seed: int) -> list[dict]:
         steps.append(_step(f"{c}_get_missing", "GET",
                            _concrete(item, f"${c}_create_a.$missing"),
                            "missing id behavior"))
+    pagination = _pagination_plan(coll)
+    if pagination and pagination["style"] == "limit_offset":
+        steps.append(_step(f"{c}_list_page_limit", "GET", path,
+                           "pagination: limit slices the list",
+                           query={pagination["limit_param"]: 1}))
+        steps.append(_step(f"{c}_list_page_offset", "GET", path,
+                           "pagination: offset shifts the window",
+                           query={pagination["limit_param"]: 1,
+                                  pagination["offset_param"]: 1}))
+    elif pagination and pagination["style"] == "page_size":
+        steps.append(_step(f"{c}_list_page_1", "GET", path,
+                           "pagination: first page",
+                           query={pagination["page_param"]: 1,
+                                  pagination["size_param"]: 1}))
+        steps.append(_step(f"{c}_list_page_2", "GET", path,
+                           "pagination: second page differs",
+                           query={pagination["page_param"]: 2,
+                                  pagination["size_param"]: 1}))
     for field in required[:6]:
         broken = {k: v for k, v in a.items() if k != field}
         steps.append(_step(f"{c}_missing_{slug(field)}", "POST", path,
@@ -260,6 +307,17 @@ def collection_heldout_steps(coll: dict[str, Any], seed: int) -> list[dict]:
         _step(f"{c}_h_create_dup_x", "POST", path, "heldout duplicate", x),
         _step(f"{c}_h_list", "GET", path, "heldout list"),
     ]
+    pagination = _pagination_plan(coll)
+    if pagination and pagination["style"] == "limit_offset":
+        steps.append(_step(f"{c}_h_list_page", "GET", path,
+                           "heldout pagination window",
+                           query={pagination["limit_param"]: 1,
+                                  pagination["offset_param"]: 1}))
+    elif pagination and pagination["style"] == "page_size":
+        steps.append(_step(f"{c}_h_list_page", "GET", path,
+                           "heldout pagination page",
+                           query={pagination["page_param"]: 2,
+                                  pagination["size_param"]: 1}))
     str_fields = [k for k, v in props.items()
                   if isinstance(v, dict) and v.get("type", "string") == "string"]
     if str_fields and isinstance(x.get(str_fields[0]), str):

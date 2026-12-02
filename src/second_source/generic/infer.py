@@ -65,13 +65,17 @@ def _infer_collection(coll: dict[str, Any], obs: dict[str, dict],
     statuses: dict[str, int] = {"list": 200, "get": 200, "create": 201,
                                 "update": 200, "delete": 204,
                                 "not_found": 404, "delete_missing": 404,
-                                "validation": 422, "conflict": 409}
+                                "validation": 422, "conflict": 409,
+                                "unauthorized": 401, "forbidden": 403}
     error_templates: dict[str, Any] = {}
     spec: dict[str, Any] = {
         "item_path": coll["item"], "id_field": "id", "id_kind": "int",
         "fields": fields, "server_fields": ["id"],
         "response_fields": None, "list_wrapper": None,
         "statuses": statuses, "error_templates": error_templates,
+        "auth": {"requires_auth": False, "anonymous_status": None,
+                 "isolation": "unknown", "isolation_denied_status": None},
+        "pagination": {"style": "unknown"},
         "allow_unknown_fields": schema.get("additionalProperties") is not False,
         "delete_returns_item": False,
     }
@@ -143,6 +147,10 @@ def _infer_collection(coll: dict[str, Any], obs: dict[str, dict],
             if value == "" and name in fields:
                 fields[name]["nonempty"] = True
                 hypotheses.append(f"{path}.{name} rejects empty string")
+        # Empty-string rejection is its own error class: targets often
+        # answer it with a different body than missing-field validation.
+        statuses.setdefault("empty", int(empty["status"]))
+        error_templates.setdefault("empty", empty.get("normalized"))
     return _infer_collection_rest(coll, obs, spec, hypotheses, unknowns)
 
 
@@ -244,8 +252,117 @@ def _infer_collection_rest(coll, obs, spec, hypotheses, unknowns):
         statuses["delete_missing"] = int(again["status"])
         error_templates.setdefault("delete_missing", again.get("normalized"))
         error_templates.setdefault("not_found", again.get("normalized"))
-    unknowns.append(f"{path}: unknown-field handling, auth, pagination, and "
-                    "concurrency were not settled by the probe wave")
+    anon_obs = [obs.get(f"{c}_anon_list"), obs.get(f"{c}_anon_create")]
+    anon_seen = [o for o in anon_obs if o and int(o.get("status", 0))]
+    auth_settled = False
+    for anon in anon_seen:
+        anon_status = int(anon["status"])
+        if anon_status in (401, 403):
+            spec["auth"] = {"requires_auth": True,
+                            "anonymous_status": anon_status}
+            statuses["unauthorized"] = anon_status
+            error_templates.setdefault("unauthorized", anon.get("normalized"))
+            hypotheses.append(
+                f"{path}: anonymous access is rejected with {anon_status} "
+                "(evidence: anonymous boundary probe)")
+            auth_settled = True
+            break
+    if not auth_settled and any(_ok(o) for o in anon_seen):
+        ok_status = next(int(o["status"]) for o in anon_seen if _ok(o))
+        spec["auth"] = {"requires_auth": False,
+                        "anonymous_status": ok_status}
+        hypotheses.append(
+            f"{path}: anonymous access succeeds (evidence: anonymous "
+            "boundary probe)")
+        auth_settled = True
+    iso_mine = obs.get(f"{c}_iso_create_mine")
+    iso_cross = obs.get(f"{c}_iso_get_other")
+    isolation_settled = False
+    if _ok(iso_mine) and iso_cross and int(iso_cross.get("status", 0)):
+        cross_status = int(iso_cross["status"])
+        if cross_status in (403, 404):
+            spec["auth"]["isolation"] = "per_user"
+            spec["auth"]["isolation_denied_status"] = cross_status
+            if cross_status == 403:
+                error_templates.setdefault(
+                    "forbidden", iso_cross.get("normalized"))
+            hypotheses.append(
+                f"{path}: per-user data isolation — another signed-in "
+                f"user is denied access with {cross_status} "
+                "(evidence: persona isolation probe)")
+            isolation_settled = True
+        elif _ok(iso_cross):
+            spec["auth"]["isolation"] = "shared"
+            hypotheses.append(
+                f"{path}: data is shared across signed-in users "
+                "(evidence: persona isolation probe)")
+            isolation_settled = True
+    def _obs_items(o: Any) -> list[dict]:
+        if not o:
+            return []
+        body = o.get("body")
+        if isinstance(body, list):
+            return [i for i in body if isinstance(i, dict)]
+        if isinstance(body, dict) and spec.get("list_wrapper"):
+            value = body.get(spec["list_wrapper"])
+            if isinstance(value, list):
+                return [i for i in value if isinstance(i, dict)]
+        return []
+
+    pagination_settled = False
+    _idf = spec["id_field"]
+    _lim = obs.get(f"{c}_list_page_limit")
+    _off = obs.get(f"{c}_list_page_offset")
+    if _ok(_lim) and _ok(_off):
+        _li, _oi = _obs_items(_lim), _obs_items(_off)
+        _q1 = _lim.get("query") or {}
+        _q2 = _off.get("query") or {}
+        _limit_param = next(iter(_q1), "limit")
+        _offset_param = next((k for k in _q2 if k != _limit_param), "offset")
+        if len(_li) == 1 and len(_oi) == 1 \
+                and _li[0].get(_idf) != _oi[0].get(_idf):
+            spec["pagination"] = {"style": "limit_offset",
+                                  "limit_param": _limit_param,
+                                  "offset_param": _offset_param}
+            hypotheses.append(
+                f"{path}: limit/offset pagination via "
+                f"{_limit_param!r}/{_offset_param!r} "
+                "(evidence: pagination probes)")
+            pagination_settled = True
+    if not pagination_settled:
+        _p1 = obs.get(f"{c}_list_page_1")
+        _p2 = obs.get(f"{c}_list_page_2")
+        if _ok(_p1) and _ok(_p2):
+            _i1, _i2 = _obs_items(_p1), _obs_items(_p2)
+            _q1 = _p1.get("query") or {}
+            _q2 = _p2.get("query") or {}
+            _page_param = next(
+                (k for k in _q1 if _q1.get(k) != _q2.get(k)), None)
+            _size_param = next(
+                (k for k in _q1 if k != _page_param), None)
+            if len(_i1) == 1 and len(_i2) == 1 \
+                    and _i1[0].get(_idf) != _i2[0].get(_idf) \
+                    and _page_param and _size_param:
+                spec["pagination"] = {"style": "page_size",
+                                      "page_param": _page_param,
+                                      "size_param": _size_param}
+                hypotheses.append(
+                    f"{path}: page/size pagination via "
+                    f"{_page_param!r}/{_size_param!r} "
+                    "(evidence: pagination probes)")
+                pagination_settled = True
+    unsettled = ["unknown-field handling"]
+    if auth_settled:
+        unsettled.append("credential validation/roles"
+                         if isolation_settled else
+                         "credential validation/roles/per-user isolation")
+    else:
+        unsettled.append("auth")
+    if not pagination_settled:
+        unsettled.append("pagination")
+    unsettled.append("concurrency")
+    unknowns.append(f"{path}: {', '.join(unsettled)} were not settled "
+                    "by the probe wave")
     return spec
 
 

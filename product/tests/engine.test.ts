@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildGenericInvestigationBody, checkEngine, createGenericInvestigation, engineCandidateUrl, engineTargetLabel, findLoopbackBaseUrl, validatedLoopbackBaseUrl } from '../src/engine.ts';
+import { buildGenericInvestigationBody, checkEngine, controlEngineInvestigation, createGenericInvestigation, engineCandidateUrl, engineTargetLabel, findLoopbackBaseUrl, getEngineEvents, validatedLoopbackBaseUrl } from '../src/engine.ts';
 
 test('engine candidate URL targets the local engine and encodes the id', () => {
   assert.equal(

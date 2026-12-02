@@ -1,0 +1,55 @@
+{
+  "schema": "second-source-benchmarks/1",
+  "generated_at": "2026-12-02T11:42:57.991326+00:00",
+  "cases": [
+    {
+      "id": "notes-quirks",
+      "title": "Notes API with validation quirks",
+      "state": "completed",
+      "verdict": "match_on_measured_cases",
+      "score": "16/16",
+      "passed": 16,
+      "failed": 0,
+      "indeterminate": 0,
+      "total": 16,
+      "determinate_rate": 1.0,
+      "requests_made": 47,
+      "spec_sha256": "039b4eebcecb1227e29c97a1d5e35ec13c9d5ed02633da403ebb46a2df4793ba",
+      "duration_s": 0.5
+    },
+    {
+      "id": "paginated-widgets",
+      "title": "Paginated widgets (limit/offset)",
+      "state": "completed",
+      "verdict": "match_on_measured_cases",
+      "score": "16/16",
+      "passed": 16,
+      "failed": 0,
+      "indeterminate": 0,
+      "total": 16,
+      "determinate_rate": 1.0,
+      "requests_made": 47,
+      "spec_sha256": "65a3c6a509a772754fee1263fe38d500e5262498b97cf2382022e1582ed5b408",
+      "duration_s": 0.6
+    },
+    {
+      "id": "auth-items",
+      "title": "Authenticated items with per-user isolation",
+      "state": "completed",
+      "verdict": "match_on_measured_cases",
+      "score": "20/20",
+      "passed": 20,
+      "failed": 0,
+      "indeterminate": 0,
+      "total": 20,
+      "determinate_rate": 1.0,
+      "requests_made": 56,
+      "spec_sha256": "45790434f0fb2fe6728e1eeb3f4acf7839be81dafb2f7b2bc98f8f43ebd61db5",
+      "duration_s": 0.6
+    }
+  ],
+  "gates": {
+    "passed": true,
+    "failures": []
+  }
+}

@@ -43,6 +43,7 @@ class CreateInvestigation(BaseModel):
     # (--auth-env) for authenticated targets.
     allow_remote: bool = False
     authorization: str = ""
+    require_approval_for_mutations: bool = False
     model_patch: bool = False
     provider: str | None = None
     run_immediately: bool = True
@@ -50,6 +51,11 @@ class CreateInvestigation(BaseModel):
 
 class CompareBody(BaseModel):
     steps: list[dict[str, Any]] = Field(max_length=40)
+
+
+class ControlBody(BaseModel):
+    command: str
+    step: str | None = None
 
 
 class ExportBody(BaseModel):
@@ -60,7 +66,8 @@ def ui_shape(report: dict[str, Any], svc: InvestigationService) -> dict[str, Any
     """Add the legacy workspace fields (status/stage/conformance) the
     product UI already renders, without hiding the native report."""
     state = report.get("state", "created")
-    status = {"completed": "completed", "failed": "failed"}.get(state, "running")
+    status = {"completed": "completed", "failed": "failed",
+              "cancelled": "failed"}.get(state, "running")
     ver = report.get("verification") or {}
     routes: list[str] = []
     observations = 0
@@ -191,7 +198,9 @@ def create_app(service: InvestigationService | None = None) -> FastAPI:
                 allowed_paths=tuple(body.allowed_paths or ["/**"]),
                 reset_path=body.reset_path,
                 allow_remote=body.allow_remote,
-                authorization=body.authorization)
+                authorization=body.authorization,
+                require_approval_for_mutations=(
+                    body.require_approval_for_mutations))
             created = svc.create(scope)
         except Exception as err:
             if acquired:
@@ -262,6 +271,45 @@ def create_app(service: InvestigationService | None = None) -> FastAPI:
             return svc.compare(inv_id, body.steps)
         except (FileNotFoundError, ValueError) as err:
             raise HTTPException(status_code=404, detail=str(err)[:300])
+        finally:
+            _RUN_SEMAPHORE.release()
+
+    @app.post("/engine/v1/investigations/{inv_id}/control")
+    def control(inv_id: str, body: ControlBody) -> dict[str, Any]:
+        if body.command.strip().lower() not in (
+                "pause", "resume", "cancel", "approve", "approve_all"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"unknown control command: {body.command!r}")
+        try:
+            return svc.set_control(inv_id, body.command, step=body.step)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404,
+                                detail="investigation not found")
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err)[:300])
+
+    @app.get("/engine/v1/investigations/{inv_id}/events")
+    def events(inv_id: str) -> dict[str, Any]:
+        try:
+            svc.get(inv_id)
+        except (FileNotFoundError, ValueError):
+            raise HTTPException(status_code=404,
+                                detail="investigation not found")
+        return {"events": svc.list_events(inv_id)}
+
+    @app.post("/engine/v1/investigations/{inv_id}/check")
+    def check(inv_id: str) -> dict[str, Any]:
+        if not _RUN_SEMAPHORE.acquire(blocking=False):
+            raise HTTPException(status_code=429,
+                                detail="too many concurrent runs")
+        try:
+            return svc.check(inv_id)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404,
+                                detail="investigation not found")
+        except Exception as err:
+            raise HTTPException(status_code=400, detail=str(err)[:300])
         finally:
             _RUN_SEMAPHORE.release()
 

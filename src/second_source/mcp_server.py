@@ -136,6 +136,7 @@ def create_server(service: InvestigationService | None = None):
         name: str = "custom-api",
         allow_remote: bool = False,
         authorization: str = "",
+        require_approval_for_mutations: bool = False,
     ) -> dict[str, Any]:
         """Create a scoped investigation of an authorized HTTP API.
         Non-loopback base_url additionally requires the OPERATOR to have
@@ -153,7 +154,9 @@ def create_server(service: InvestigationService | None = None):
                 name=name, base_url=base_url,
                 allowed_paths=tuple(allowed_paths or ["/**"]),
                 reset_path=reset_path,
-                allow_remote=allow_remote, authorization=authorization)
+                allow_remote=allow_remote, authorization=authorization,
+                require_approval_for_mutations=(
+                    require_approval_for_mutations))
             return svc.create(scope)
         except Exception as err:  # validation + scope refusals are data
             return _err(err)
@@ -210,6 +213,33 @@ def create_server(service: InvestigationService | None = None):
                 item.setdefault("intent", "mcp compare")
                 named.append(item)
             return svc.compare(investigation_id, named)
+        except Exception as err:
+            return _err(err)
+
+    @server.tool()
+    def second_source_control_investigation(
+        investigation_id: str, command: str, step: str | None = None
+    ) -> dict[str, Any]:
+        """Interactively control a running investigation: pause, resume,
+        cancel, approve one pending mutating step (pass its name as
+        step), or approve_all remaining mutations. Approval only
+        matters for investigations created with approval required."""
+        try:
+            return svc.set_control(investigation_id, command, step=step)
+        except Exception as err:
+            return _err(err)
+
+    @server.tool()
+    def second_source_list_events(
+        investigation_id: str, limit: int = 200
+    ) -> dict[str, Any]:
+        """Read the investigation timeline: state transitions, control
+        commands, and per-step observations (no bodies or secrets)."""
+        try:
+            svc.get(investigation_id)
+            bounded = max(1, min(int(limit), 1000))
+            return {"events": svc.list_events(investigation_id,
+                                              limit=bounded)}
         except Exception as err:
             return _err(err)
 
