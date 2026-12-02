@@ -1,7 +1,7 @@
 # Second Source MCP — full reconstruction engine (v1)
 
 **Status:** local `stdio` only. The MCP server exposes the complete generic
-reconstruction engine plus the historical evidence tools — **12 tools**, one
+reconstruction engine plus the historical evidence tools — **14 tools**, one
 resource, and two prompts. It is an owner-local instrument, **not** hosted
 multi-tenant MCP.
 
@@ -26,13 +26,15 @@ scope rules, probe experiments, and verification semantics.
 | MCP name | Operation | Evidence class |
 |---|---|---|
 | `second_source_list_targets` | List targets: the generic HTTP engine (any authorized local API with OpenAPI), the bundled demo, pinned legacy presets served by `scripts/investigation_engine.py` (Vikunja 19/19, File Browser 7/7, Gitea 6/6 public, PocketBase 9/9 baseline), and BYOK provider readiness (key presence only, never values) | Static trusted metadata |
-| `second_source_create_investigation` | Create a scoped investigation. Parameters: `base_url` (required), `allowed_paths` (default `["/**"]` — prefer tighter, e.g. `["/notes/**"]`; `GET /openapi.json` discovery is always allowed), `reset_path`, `name`, `allow_remote`, `authorization`. Remote targets additionally require the **operator** to set `SECOND_SOURCE_ALLOW_REMOTE=1` in the server environment — an agent cannot self-authorize them. There is deliberately no auth-header parameter over MCP; authenticated targets are CLI-only (`--auth-env`). Validation and scope refusals are returned as structured errors, not raised | New investigation record (state `created`, origin `NON_AI`) |
+| `second_source_create_investigation` | Create a scoped investigation. Parameters: `base_url` (required), `allowed_paths` (default `["/**"]` — prefer tighter, e.g. `["/notes/**"]`; `GET /openapi.json` discovery is always allowed), `reset_path`, `name`, `allow_remote`, `authorization`. Remote targets additionally require the **operator** to set `SECOND_SOURCE_ALLOW_REMOTE=1` in the server environment — an agent cannot self-authorize them. There is deliberately no auth-header parameter over MCP; authenticated targets are CLI-only (`--auth-env`, or the scripted `--login-path` recipe). Validation and scope refusals are returned as structured errors, not raised | New investigation record (state `created`, origin `NON_AI`) |
 | `second_source_run_investigation` | Run discovery (`/openapi.json`), the probe wave, spec inference, and held-out verification. With `model_patch: true` (+ optional `provider`), one BYOK model call may propose allowlisted spec edits from public evidence; kept only on measured held-out improvement, recorded with `score_before`/`score_after` | New measured result; score covers the held-out cases only |
 | `second_source_get_investigation` | Read one investigation's state, verification score/verdict, origin label, hypotheses, unknowns, and `requests_made` | Stored report data |
 | `second_source_list_investigations` | List stored investigations with state and held-out score | Stored report data |
 | `second_source_get_spec` | Read the inferred behavioral specification (per-collection rules + `hypotheses` citing evidence + `unknowns`) | Inferred spec (`spec.json`) |
 | `second_source_compare_behavior` | Replay up to 40 ad-hoc steps against the live reference and the stored candidate; compare step by step. Steps look like `{"name":"a","method":"POST","path":"/notes","json":{...}}` and may reference earlier responses with `$step.$id` or `$step.field`. Out-of-scope steps are skipped and listed | **NEW NON_AI public comparison**; it never changes any stored score |
 | `second_source_export_project` | Write the verified reconstruction as a runnable standalone FastAPI project (`app.py`, `spec.json`, `REPORT.md`, conformance test) into `out_dir` on this machine. Always refuses to overwrite existing files (overwriting is a human CLI decision: `second-source export --force`) | File write to the operator-named directory |
+| `second_source_control_investigation` | Interactively control a running investigation: `command` is `pause` / `resume` / `cancel` / `approve` (one pending mutating step, by `step` name) / `approve_all`. Approval matters only for investigations created with approval required; resume also releases a `waiting_for_human_auth` expiry pause | Control file write only; the run thread reacts at the next step gate |
+| `second_source_list_events` | Read the investigation timeline (state transitions, control commands, per-step observations with method/path/status/actor — never bodies or secrets) | Read-only |
 
 ### Legacy evidence (4, unchanged in meaning)
 
