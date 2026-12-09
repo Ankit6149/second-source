@@ -143,6 +143,10 @@ class PublicPreview(unittest.TestCase):
         self.assertIn("What if software could", text)
         self.assertIn("19/19", text)
         self.assertIn("The full generalized pipeline is a roadmap", text)
+        self.assertIn("general autonomous reconstruction is not yet available", text)
+        self.assertIn("without its original source code", text)
+        self.assertIn("second-source@v0.2.0", text)
+        self.assertNotIn("second-source@v0.1.0", text)
         self.assertIn('id="motionToggle"', text)
         self.assertIn("animate-hero", text)
         script = (ROOT / "script.js").read_text(encoding="utf-8")
@@ -162,7 +166,10 @@ class PublicPreview(unittest.TestCase):
             'id="arch-fit"',
         ):
             self.assertIn(identifier, source)
-        self.assertIn("From an authorized link to a verified rebuild", source)
+        self.assertIn("From authorized running software to an independent reconstruction", source)
+        self.assertIn("without reading its original source", source)
+        self.assertIn("GENERAL_RECONSTRUCTION_ARCHITECTURE.md", source)
+        self.assertIn("not yet shipped", source)
         self.assertIn("Meta Muse Spark 1.3", source)
         self.assertIn("server-side Meta Model API", source)
         self.assertIn("bounded NON_AI", source)
