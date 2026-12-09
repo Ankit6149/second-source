@@ -1,5 +1,7 @@
 # SECOND SOURCE
 
+> **10 December 2026 — post-hackathon direction:** [General software reconstruction architecture (SS-ARCH-002)](GENERAL_RECONSTRUCTION_ARCHITECTURE.md) records the owner-confirmed black-box, no-original-source vision and next-generation subsystem design. Existing demos are regression benchmarks, not product capability ceilings. This historical PRD and measured evidence remain intact; new architecture is proposed, not implemented.
+
 **Status pointer - 29 October 2026 IST.** Use the [single current delivery board](G3_DELIVERY_BOARD.md) for exact published SHA/CI, both consumed real G3 attempts, evidence and backend acceptance. This document does not authorize inference, credentials or deployment. Product requirements remain normative; ADR-009 records updated owner-authorized engineering merge policy.
 
 ## Master Product Requirements, Research, Architecture & Execution Bible
