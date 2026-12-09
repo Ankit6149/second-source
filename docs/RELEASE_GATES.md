@@ -4,6 +4,10 @@ A release (tag + GitHub release) is only cut when every gate below is
 green on the exact commit being tagged. Gates are evidence, not
 vibes: each one is a command whose output the releaser actually read.
 
+## Scope expansion gates
+
+Existing corpus gates establish only their measured scope. The [general reconstruction architecture](GENERAL_RECONSTRUCTION_ARCHITECTURE.md) defines future G0–G7 acceptance. Each new target class requires adapter and environment conformance, authorized unfamiliar references without source access, independent withheld tests, deliberately wrong candidate controls, security/isolation checks and explicit unsupported cases. Generalization requires a substantially different target without fixture-specific engine changes. Live cloud use requires separate provider/account/cost/egress/cleanup acceptance; no release may claim these based on mocks or documentation.
+
 ## Gates
 
 1. **Engine test suites**

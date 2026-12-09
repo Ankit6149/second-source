@@ -10,11 +10,16 @@ references, and spec digests. They are not claims of full equivalence.
 
 ## [Unreleased]
 
+### Documentation
+
+- Reaffirm general black-box reconstruction without original source access; add [SS-ARCH-002](docs/GENERAL_RECONSTRUCTION_ARCHITECTURE.md), target-class matrix, agent/runtime design and acceptance gates. Current v0.2.0 remains a bounded release; no new reconstruction functionality or provider activation.
+- Align README, contributor/security guidance, technical docs, package metadata, website and workspace copy with measured capabilities. Clarify optional SQLite persistence and local vault protection. Historical release scores unchanged.
+
 ## [0.1.0] - 2026-11-29
 
-The first **real-app release**: Second Source now reconstructs any authorized
-local HTTP API end-to-end and ships it as a runnable project, instead of
-only investigating pinned research targets.
+The first generic HTTP release: Second Source reconstructs supported authorized
+local HTTP API patterns and emits runnable projects, extending beyond pinned
+research targets. This is not universal API coverage.
 
 ### Added
 
@@ -72,7 +77,7 @@ only investigating pinned research targets.
 ### Changed
 
 - Scope framing updated from "not yet an arbitrary-link generator" to the
-  shipped truth: **any authorized local HTTP API** (OpenAPI-discovered).
+  shipped scope: **supported authorized local HTTP API patterns** (OpenAPI-discovered).
   Arbitrary-website cloning and full-equivalence claims remain explicitly
   out of scope.
 - Package version bumped to 0.1.0 (`second_source.__version__`).

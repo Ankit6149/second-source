@@ -2,11 +2,14 @@
 
 ## Authorized use only
 
-Second Source probes software behavior over HTTP. Use it **only** against
-systems you own or are explicitly authorized to test. By default the
+Second Source aims to learn observable software behavior without original source access; the currently released generic engine probes over HTTP. Use it **only** against systems you own or have explicit rights to investigate and independently reimplement. Public availability is not authorization. By default the
 generic engine accepts loopback targets only; probing a remote target
 requires an explicit opt-in plus a recorded authorization statement.
 There is no supported use against third-party systems without permission.
+
+## Future target classes and execution (requirements, not implemented guarantees)
+
+The [general reconstruction architecture](docs/GENERAL_RECONSTRUCTION_ARCHITECTURE.md) defines separate reference, builder, verifier and preview trust boundaries. Use authorized test accounts and synthetic data; human takeover for login/MFA, never bypass access controls, DRM or entitlements. No reference code extraction, decompilation or protected asset copying. Credentials stay broker-side; no secrets in prompts or generated projects. Native, mobile, hardware-connected and distributed targets require platform-specific isolation, rights and safety review. Cloudflare and other sandbox providers must pass independent isolation, egress, cost and cleanup checks before activation. Current local vault protection is Windows DPAPI where available and file permissions on other platforms, not encryption. These requirements do not certify current hosted or native support.
 
 ## Reporting a vulnerability
 

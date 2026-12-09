@@ -1,7 +1,6 @@
 # Generic engine — how it reconstructs an authorized local HTTP API
 
-The generic engine reconstructs **any authorized local HTTP API** discovered
-via its `/openapi.json`, without inspecting its source code. The pipeline is
+This is the shipped HTTP adapter/tool, not the general product ceiling. See [SS-ARCH-002](GENERAL_RECONSTRUCTION_ARCHITECTURE.md) for the full black-box reconstruction direction. The generic engine reconstructs supported authorized local HTTP API patterns discovered via `/openapi.json` (or bounded custom experiments), without inspecting original source code; unsupported behaviors remain unknown or mismatched. The pipeline is
 deterministic by default and needs **no model key**:
 
 ~~~text
@@ -246,7 +245,7 @@ Each investigation persists under
 | `events.jsonl` | Append-only timeline: state transitions, control commands, and per-step observations (method/path/status/actor only — never bodies or secrets). Served at `GET /{id}/events`. |
 
 Captured browser sessions (L2) live outside run artifacts in
-`~/.second-source/vault/<ref>.json` (DPAPI-encrypted on Windows).
+`~/.second-source/vault/<ref>.json` (DPAPI-encrypted on Windows; owner-only file permissions on other platforms, not encryption).
 `second-source capture-session <url> --ref NAME` lets the operator sign
 in personally in a real browser (MFA included); investigations then
 pass `--session-ref NAME` and the driver loads cookies/token in memory
@@ -271,11 +270,11 @@ MCP `second_source_export_project`) writes a standalone runnable project:
 
 The emitted `app.py` embeds the candidate-interpreter source between the
 `EMBED START` / `EMBED END` markers of `generic/candidate.py` — the exact
-code verification executed — so the shipped app cannot drift from the
-measured behavior. Run it with `pip install -r requirements.txt && uvicorn
+code verification executed. Deployment and persistence settings can still affect
+observed behavior; independently test the emitted app. Run it with `pip install -r requirements.txt && uvicorn
 app:app --port 8000`. It serves `GET /` (provenance + collection list),
-`POST /__reset__` (clears in-memory state), and dispatches all other routes
-through the interpreter. State is **in-memory only**; there is no database.
+`POST /__reset__` (clears test state), and dispatches all other routes
+through the interpreter. State is in-memory by default; setting `SECOND_SOURCE_STATE_FILE=state.db` enables SQLite persistence across restarts.
 `test_conformance.py` replays the public probe cases: statuses must match
 exactly; success bodies must match after volatile normalization
 (in `tests/test_generic_engine.py` the emitted demo project's own conformance

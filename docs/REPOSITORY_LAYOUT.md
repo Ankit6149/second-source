@@ -1,5 +1,7 @@
 # Repository layout
 
+The [general reconstruction architecture](GENERAL_RECONSTRUCTION_ARCHITECTURE.md) is the forward design; the paths below describe the existing implementation, not planned modules.
+
 Where things live, what is canonical, and what is legacy research
 material kept for evidence. New work goes in the canonical homes;
 please do not add new top-level directories.
@@ -44,7 +46,7 @@ second-source/
 
 | Area | Status | Notes |
 |---|---|---|
-| `src/second_source/generic/` + `cli.py` + `mcp_server.py` | **Canonical v1 product** | The real app: any authorized local API → verified runnable project |
+| `src/second_source/generic/` + `cli.py` + `mcp_server.py` | **Released HTTP adapter and CLI/MCP** | Supported local API patterns → independently measured runnable candidate |
 | `src/second_source/` (G2/G3 modules, `backend/`) | Science core, maintained | Provenance, budgets, scope and verifier discipline the generic layer inherits |
 | `scripts/investigation_engine.py` + target scripts | Legacy preset engine | Serves the four pinned, measured references; superseded for new targets by the generic engine |
 | `product/` | Canonical workspace UI | Talks to `second-source serve` (generic) and the legacy engine for presets |

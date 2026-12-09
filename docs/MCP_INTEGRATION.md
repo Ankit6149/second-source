@@ -1,4 +1,6 @@
-# Second Source MCP — full reconstruction engine (v1)
+# Second Source MCP — bounded local HTTP reconstruction tools (v1)
+
+MCP exposes the released HTTP engine and historical evidence tools, not an autonomous universal reconstructor. [General reconstruction architecture](GENERAL_RECONSTRUCTION_ARCHITECTURE.md) defines future adapter and agent capabilities; those are not enabled by this integration.
 
 **Status:** local `stdio` only. The MCP server exposes the complete generic
 reconstruction engine plus the historical evidence tools — **14 tools**, one
@@ -25,7 +27,7 @@ scope rules, probe experiments, and verification semantics.
 
 | MCP name | Operation | Evidence class |
 |---|---|---|
-| `second_source_list_targets` | List targets: the generic HTTP engine (any authorized local API with OpenAPI), the bundled demo, pinned legacy presets served by `scripts/investigation_engine.py` (Vikunja 19/19, File Browser 7/7, Gitea 6/6 public, PocketBase 9/9 baseline), and BYOK provider readiness (key presence only, never values) | Static trusted metadata |
+| `second_source_list_targets` | List targets: the generic HTTP engine (supported authorized local API patterns with OpenAPI), the bundled demo, pinned legacy presets served by `scripts/investigation_engine.py` (Vikunja 19/19, File Browser 7/7, Gitea 6/6 public, PocketBase 9/9 baseline), and BYOK provider readiness (key presence only, never values) | Static trusted metadata |
 | `second_source_create_investigation` | Create a scoped investigation. Parameters: `base_url` (required), `allowed_paths` (default `["/**"]` — prefer tighter, e.g. `["/notes/**"]`; `GET /openapi.json` discovery is always allowed), `reset_path`, `name`, `allow_remote`, `authorization`. Remote targets additionally require the **operator** to set `SECOND_SOURCE_ALLOW_REMOTE=1` in the server environment — an agent cannot self-authorize them. There is deliberately no auth-header parameter over MCP; authenticated targets are CLI-only (`--auth-env`, or the scripted `--login-path` recipe). Validation and scope refusals are returned as structured errors, not raised | New investigation record (state `created`, origin `NON_AI`) |
 | `second_source_run_investigation` | Run discovery (`/openapi.json`), the probe wave, spec inference, and held-out verification. With `model_patch: true` (+ optional `provider`), one BYOK model call may propose allowlisted spec edits from public evidence; kept only on measured held-out improvement, recorded with `score_before`/`score_after` | New measured result; score covers the held-out cases only |
 | `second_source_get_investigation` | Read one investigation's state, verification score/verdict, origin label, hypotheses, unknowns, and `requests_made` | Stored report data |

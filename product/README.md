@@ -1,5 +1,7 @@
 # Product workspace: local acceptance
 
+This workspace exposes bounded investigations, not the complete future software reconstructor. The intended platform learns authorized running software without original source access. See [SS-ARCH-002](../docs/GENERAL_RECONSTRUCTION_ARCHITECTURE.md) for planned browser takeover, native/CLI adapters, agent harness, independent build/verification and delivery. Keep unavailable capabilities disabled until measured acceptance.
+
 This branch contains the v0.8 workspace. The automated journey starts the real
 local API and bounded NON_AI worker with **synthetic identities and fake private
 Storage**. It blocks external browser requests and model transport. It does not

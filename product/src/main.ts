@@ -288,7 +288,7 @@ function renderHome() {
   return `<section class="empty-home calm-home" aria-label="Start a new investigation">
     <div class="ux-page-label">SECOND SOURCE / RECONSTRUCTION WORKSPACE</div>
     <h1>Rebuild the behavior. Prove the result.</h1>
-    <p>Start with software you're authorized to study. Second Source discovers how it behaves, constructs an independent candidate, and verifies what matches the original. With the local engine running (<code>second-source serve</code>), you can reconstruct any local API you own and download a runnable replacement with its evidence report — no sign-in needed. The hosted workspace below remains a bounded demonstration.</p>
+    <p>Start with software you're authorized to study. Second Source discovers how it behaves, constructs an independent candidate, and verifies what matches the original. With the local engine running (<code>second-source serve</code>), you can investigate supported local HTTP API patterns you own and download an independently measured runnable candidate with its evidence report — no sign-in needed. The hosted workspace below remains a bounded demonstration.</p>
     <div class="home-actions">
       ${state.session ? `<button class="pill-btn primary" type="button" data-action="select-target">${icon("flask-conical")} New investigation</button>` : `<button class="pill-btn primary" type="button" data-action="custom-target">${icon("play")} Rebuild my local API</button><button class="pill-btn" type="button" data-action="select-target">${icon("flask-conical")} New hosted investigation (sign-in)</button>`}
       <button class="pill-btn" type="button" data-action="reports">${icon("file-text")} View reports</button>

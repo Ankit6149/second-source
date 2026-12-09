@@ -1,9 +1,12 @@
 # Contributing to Second Source
 
-Second Source rebuilds the behavior of an authorized API and proves the
-match on held-out cases. Contributions are welcome — with one non-negotiable
+Second Source aims to reconstruct authorized running software without its original source code and measure the match on independent tests. The released HTTP engine and historical CLI/browser experiments are bounded foundations, not the product's capability ceiling. Read the [general reconstruction architecture](docs/GENERAL_RECONSTRUCTION_ARCHITECTURE.md) before proposing a new adapter or runtime. Contributions are welcome — with one non-negotiable
 theme: **every claim needs evidence**. If a behavior was not measured, the
 code and docs must say so.
+
+## Generalization and evidence
+
+Contribute reusable capabilities, adapter contracts, and independent tests rather than fixture-specific logic. Each new target class needs an authorized reference, observable-behavior contract, supported environment, explicit exclusions, independent evaluator, negative controls and reproducible evidence. Reference source, implementation bundles, private credentials and withheld evaluator cases must never enter the builder context. A passing demo does not establish broad software support. New cloud resources or paid calls require separate owner approval.
 
 ## Development setup
 

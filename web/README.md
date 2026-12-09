@@ -1,5 +1,7 @@
 # Second Source public research preview
 
+The landing page and architecture explorer distinguish current bounded HTTP/CLI research from the long-term general black-box reconstruction vision. See [SS-ARCH-002](../docs/GENERAL_RECONSTRUCTION_ARCHITECTURE.md). Do not imply that original source, general cloud execution or unsupported target classes are available.
+
 A static landing page, three public **recorded research surfaces** at
 `/challenge/` (60-second black-box prediction), `/evidence/` (measured ledger
 results) and `/lab/` (recorded comparisons), plus the optional product
