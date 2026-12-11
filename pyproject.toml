@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Testing",
     "Topic :: Software Development :: Code Generators",
 ]
-dependencies = ["pydantic>=2.7,<3", "fastapi==0.162.0", "starlette==1.10.0", "uvicorn==0.54.0"]
+dependencies = ["pydantic>=2.14.4,<3", "fastapi==0.162.0", "starlette==1.10.0", "uvicorn==0.54.0"]
 
 [project.scripts]
 second-source = "second_source.cli:main"
