@@ -31,10 +31,10 @@ Repository = "https://github.com/Ankit6149/second-source"
 Issues = "https://github.com/Ankit6149/second-source/issues"
 
 [project.optional-dependencies]
-cloud = ["psycopg[binary]==3.2.10"]
+cloud = ["psycopg[binary]==3.3.9"]
 mcp = ["mcp>=2,<3"]
 browser = ["playwright>=1.40,<2"]
-dev = ["pytest>=8,<10", "httpx==0.28.1", "psycopg[binary]==3.2.10", "python-multipart>=0.0.9,<1"]
+dev = ["pytest>=8,<10", "httpx==0.28.1", "psycopg[binary]==3.3.9", "python-multipart>=0.0.9,<1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
